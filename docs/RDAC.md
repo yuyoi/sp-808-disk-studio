@@ -55,4 +55,18 @@ The exact bit lists, weights, constants and interpolation flags of all 126 valid
 
 The hardware decoder is deterministic, so any encoder that chooses a mode and quantizes the fields in the order
 above (anchors first, then the interpolated samples against their reconstructed neighbours) produces valid
-takes. This tool's encoder tries all modes per frame and keeps the one with the smallest squared error.
+takes. This tool's encoder (`rdac_enc.py`) tries all 34 distinct layouts per frame and keeps the one with the
+smallest squared error. Every field is a contiguous two's complement (or unsigned) run of bits, so quantizing is
+one rounding and one clip per sample. Because sample 7 of each half is absolute in every mode, the decoder state
+of a frame (its sample 15) depends only on the frame's own mode, which makes the whole encoder vectorizable:
+pass 1 scores every layout for every frame with the previous input sample 15 standing in for the state, pass 2
+encodes each frame exactly under its chosen layout. About 50 us per frame with numpy; a full-scale 440 Hz sine
+comes back at 74 dB SNR, the SP-808's own encoder manages about 70 dB on comparable material.
+
+## Wave list and take length
+
+`WAVELIST.VS2` has a 2-byte header (0) and 2048 entries of 4 big-endian words: `flags` (0x8000 mono, 0 stereo),
+first cluster of `TAKEnnnn.VS2`, last cluster of its FAT chain, and the number of bytes used in the last 32 KB
+block. A free entry is `0000 FFFF FFFF 0000`. The take's length in units is therefore
+`(blocks - 1) * units_per_block + last_bytes / bytes_per_unit`, which matches the `end` of the pads recorded on
+real disks. New takes written by the tool follow the same rule; the decoder state starts at 0 for every take.

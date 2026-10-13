@@ -59,15 +59,22 @@ class PadEntry:
 
 
 class WaveEntry:
-    """8 bytes: flags (bit 15 set on every take seen), first cluster of TAKEnnnn.VS2, two more words (region end?,
-    unknown)."""
+    """8 bytes: flags (0x8000 mono, 0x0000 stereo), first cluster of TAKEnnnn.VS2, last cluster of its FAT chain,
+    bytes used in the last 32 KB block (= where the take ends). Free entry: 0000 FFFF FFFF 0000."""
     def __init__(self, raw, index):
         self.index = index
         self.flags, self.cluster, self.w2, self.w3 = struct.unpack('>HHHH', raw)
     @property
     def used(self): return self.cluster not in (0, 0xFFFF) and self.flags != 0xFFFF
+    @property
+    def mono(self): return bool(self.flags & 0x8000)
+    @property
+    def last_cluster(self): return self.w2
+    @property
+    def end_bytes(self): return self.w3
     def pack(self): return struct.pack('>HHHH', self.flags, self.cluster, self.w2, self.w3)
-    def __repr__(self): return '<wave %d clus %d flags %04X w2 %d w3 %d>' % (self.index, self.cluster, self.flags, self.w2, self.w3)
+    def free(self): self.flags, self.cluster, self.w2, self.w3 = 0, 0xFFFF, 0xFFFF, 0
+    def __repr__(self): return '<wave %d clus %d..%d flags %04X end %d>' % (self.index, self.cluster, self.w2, self.flags, self.w3)
 
 
 class Song:
@@ -130,6 +137,87 @@ class Song:
         raw = b''.join(self.bank_names[i].ljust(10)[:10].encode('latin1') + self.bank_extra[i] for i in range(64))
         self.image.rewrite_in_place(self.files['PADBANK_.VS2'], raw)
 
+    def write_waves(self):
+        raw = self.wave_header + b''.join(w.pack() for w in self.waves)
+        self.image.rewrite_in_place(self.files['WAVELIST.VS2'], raw)
+
+    # ------------------------------------------------------------ takes
+    def take_units(self, wave):
+        """Length of a take in units, from its wave entry (blocks of the file, end offset in the last block)."""
+        e, we = self.take_entry(wave), self.waves[wave]
+        if e is None or not we.used: return 0
+        nblocks = e.size // BLOCK
+        return max(0, nblocks - 1) * per_block(we.mono) + we.w3 // (12 if we.mono else 24)
+
+    def free_wave(self):
+        for i, w in enumerate(self.waves):
+            if not w.used and self.take_entry(i) is None: return i
+        raise ValueError('no free wave slot (2048 takes)')
+
+    def add_take(self, chans, mono=None):
+        """Encode channel sample sequences (ints, multiple of 16 frames) into a new TAKEnnnn.VS2. Returns (wave, units)."""
+        from . import rdac_enc
+        if mono is None: mono = len(chans) == 1
+        chans = chans[:1] if mono else (chans if len(chans) > 1 else [chans[0], chans[0]])
+        units = len(chans[0]) // UNIT_FRAMES
+        if units == 0: raise ValueError('empty sample')
+        stream = rdac_enc.encode_units(chans)
+        data = take_blocks(stream)
+        n = self.free_wave()
+        name = 'TAKE%04d.VS2' % n
+        e = self.image.add(name, data, self.entry)
+        self.files[name] = e
+        chain = self.image.chain(e.cluster)
+        we = self.waves[n]
+        we.flags, we.cluster, we.w2 = (0x8000 if mono else 0), e.cluster, chain[-1]
+        we.w3 = (units - (len(data) // BLOCK - 1) * per_block(mono)) * (12 if mono else 24)
+        self.write_waves()
+        return n, units
+
+    def delete_take(self, wave):
+        e = self.take_entry(wave)
+        if e is not None:
+            self.image.delete(e); del self.files[e.name]
+        self.waves[wave].free()
+        self.write_waves()
+
+    def clean(self):
+        """Delete takes no pad refers to. Returns the wave numbers removed."""
+        gone = self.orphan_takes()
+        for t in gone: self.delete_take(t)
+        return gone
+
+    # ------------------------------------------------------------ pads
+    def set_pad(self, bank, pad, wave, units, mono, play='GATE', level=100):
+        """Point a pad at a whole take (the way the SP-808 does after recording)."""
+        p = PadEntry(None, bank, pad)
+        p.start, p.end, p.loop, p.wave = 0, units, 0, wave
+        p.flags = (0x80 if mono else 0) | 1 | PLAY_BITS[play.upper()[:4]]
+        p.level = level
+        p.rec_start, p.rec_end = 0, units
+        self.pads[bank][pad] = p
+        self.write_pads()
+        return p
+
+    def clear_pad(self, bank, pad):
+        self.pads[bank][pad] = PadEntry(None, bank, pad)
+        self.write_pads()
+
+
+PLAY_BITS = {'GATE': 0, 'TRIG': 4, 'DRUM': 8}
+
+
+def per_block(mono):
+    return 2730 if mono else 1365
+
+
+def take_blocks(stream):
+    """Unit stream -> take file bytes: 32760 bytes of units per 32 KB block, 8 zero bytes closing each block."""
+    out = bytearray()
+    for o in range(0, len(stream), BLOCK - 8):
+        out += stream[o:o + BLOCK - 8].ljust(BLOCK, b'\0')
+    return bytes(out)
+
 
 def songs(image):
     return [Song(image, e) for e in image.listdir() if e.is_dir and e.name.startswith('SONG') and e.name.endswith('.VS2')]
@@ -143,3 +231,26 @@ def fx_patches(song):
         alg = struct.unpack('>H', raw[i:i + 2])[0]
         out.append((alg, raw[i + 2:i + 14].decode('latin1').rstrip('\0 '), raw[i:i + 256]))
     return out
+
+
+def unit_offset(unit, mono):
+    """Byte offset of a unit in a take file (32760 bytes of units per 32 KB block)."""
+    per_block = 2730 if mono else 1365
+    return (unit // per_block) * BLOCK + (unit % per_block) * (12 if mono else 24)
+
+
+def decode_take(data, start=0, end=None, mono=True):
+    """Decode units start..end of a take's bytes -> channel sample lists."""
+    from . import rdac
+    nch = 1 if mono else 2
+    per_block = 2730 if mono else 1365
+    if end is None: end = (len(data) // BLOCK) * per_block
+    chans = [[] for _ in range(nch)]; states = [0] * nch
+    for u in range(start, end):
+        o = unit_offset(u, mono)
+        for c in range(nch):
+            fr = data[o + 12 * c:o + 12 * c + 12]
+            if len(fr) < 12: return chans
+            smp, states[c] = rdac.decode_frame(fr, states[c])
+            chans[c].extend(smp)
+    return chans

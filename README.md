@@ -1,45 +1,85 @@
-# SP-808 Disk Studio (WIP)
+# SP-808 Disk Studio
 
-Read, edit and build **Roland SP-808 / SP-808EX Zip disks** on a PC. Browse songs, pad banks, takes and effect
-patches of a disk image, back it up, clean it, install firmware, and (the goal) move audio in and out as WAV.
+Open the Zip disk images of a **Roland SP-808 / SP-808EX** (as used with a ZuluIDE or any Zip emulator), listen to
+and export the pads as WAV, import your own WAVs onto pads, tidy the disk, install firmware, and move images on and
+off the ZuluIDE SD card. Python, no Roland code, MIT.
 
-> **Made by JunkSmithWizard (JSW) together with Claude (Anthropic's AI).** Part of the Rosetta family:
-> [Akai CD ISO Maker](https://github.com/yuyoi/AKAI-CD-ISO-MAKER), [U110 RomHex Studio](https://github.com/yuyoi/u110-romhex-studio),
-> [SP-808 Rosetta Looper OS](https://github.com/yuyoi/Sp-808-rosetta-looper-OS-).
+The take format (Roland "R-DAC") was reverse engineered for this tool and is documented in [docs/RDAC.md](docs/RDAC.md):
+the decoder is bit-exact with the SP-808, the encoder is our own (it tries every mode per frame and scores better
+than the machine's own encoder).
 
-## Status
+## Status (0.1, October 2026)
 
-- [x] FAT12/16 Zip disk images (bare or MBR, ZuluIDE `.img`): list, read, add, replace, delete files.
-- [x] SP-808 disk format: song list, pad banks, the 64 x 16 pad table, wave list, takes, effect patches.
-- [x] Firmware install (`SP808.PRG`) onto a disk image.
-- [ ] Audio: the takes are Roland **R-DAC** compressed (6 bits per sample, 12-byte frames of 16 samples). The codec
-      is being reverse engineered; until then takes can only be copied out as-is.
-- [ ] WAV export of pads and takes, WAV import to pads.
-- [ ] ZuluIDE SD card tool (find the card, swap images, flash firmware, one-click backup).
-- [ ] GUI and a Windows exe.
+| feature | state |
+|---|---|
+| read FAT12/16 Zip images (bare or with MBR) | works |
+| browse songs / banks / pads / takes / effect patches | works |
+| export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks |
+| import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | works in the tool, round-trips bit-clean; **not yet played back on a real SP-808** |
+| pad settings (level, play mode), clear pad, clean orphan takes | works |
+| install firmware (`SP808.PRG`) | works (used for the Rosetta looper OS) |
+| ZuluIDE SD card: find, back up, put image back | works |
+| GUI (tkinter) and CLI | both |
+| Windows exe | `build_exe.bat` |
 
-## Use (command line, for now)
+## Usage
+
+Needs Python 3.8+ and numpy (`pip install -r requirements.txt`). `run.bat` or `python -m sp808studio` opens the GUI;
+with a command it is the CLI. Banks are 1-64 and pads 1-16, as on the machine. Every writing command keeps a `.bak`
+of the image unless `--no-backup`.
 
 ```
-pip install -r requirements.txt
-python -m sp808studio info  disk.img
-python -m sp808studio pads  disk.img
-python -m sp808studio fx    disk.img
-python -m sp808studio ls    disk.img
-python -m sp808studio export-raw disk.img out_folder
+python -m sp808studio info   disk.img
+python -m sp808studio pads   disk.img -b 2
+python -m sp808studio export disk.img out_folder -b 2            # pads of bank 2 -> WAV
+python -m sp808studio export disk.img out_folder --takes         # every take
+python -m sp808studio import disk.img kick.wav -b 3 -p 1 --play TRIG
+python -m sp808studio pad    disk.img -b 3 -p 1 --level 90 --play GATE
+python -m sp808studio pad    disk.img -b 3 -p 1 --clear --delete-take
+python -m sp808studio clean  disk.img --dry-run                  # takes no pad uses
 python -m sp808studio install-prg disk.img SP808.PRG
+python -m sp808studio sdcard list
+python -m sp808studio sdcard backup backups_folder
+python -m sp808studio sdcard put disk.img --replace --backup-dir backups_folder
+python -m sp808studio fx / ls / export-raw / add / rm            # low level
 ```
 
-Every write makes a `.bak` of the image first. **Back up your disk image before anything else.**
+Workflow with a ZuluIDE: `sdcard backup` the card's image, work on the copy (GUI or CLI), `sdcard put --replace`
+it back, eject, boot the SP-808. Keep the first backup forever.
 
-## The disk format (what is known)
+## The disk
 
-See `sp808studio/vs2.py`. In short: one FAT12 volume with 32 KB clusters; `SONGLIST.VS2` in the root and one
-`SONGnnnn.VS2` directory per song holding `PADBANK_.VS2` (bank names), `SAMPLE__.VS2` (64 banks x 16 pads x 32-byte
-entries, same layout the OS keeps in RAM), `WAVELIST.VS2` (2048 wave slots, wave n is `TAKEnnnn.VS2`),
-`EFFECT__.VS2` (100 effect patches x 256 bytes) and the takes themselves.
+FAT12, 32 KB clusters. Root: `SONGLIST.VS2`, `SONGnnnn.VS2/` per song, optional `SP808.PRG` (firmware update,
+the SP-808 asks on boot). In a song directory:
 
-## Legal
+| file | content |
+|---|---|
+| `SAMPLE__.VS2` | 64 banks x 16 pads x 32 B: start / end / loop (in units of 16 frames), wave number, flags (bit 7 mono, bits 2-3 play GATE/TRIG/DRUM), level, recorded start/end |
+| `WAVELIST.VS2` | 2 + 2048 x 8 B: per wave `flags` (0x8000 mono), first cluster of the take, last cluster, bytes used in the last 32 KB block |
+| `TAKEnnnn.VS2` | the audio: R-DAC, 32 KB blocks of 32760 payload bytes; 12 B per 16 frames mono, 24 B stereo |
+| `PADBANK_.VS2` | 64 bank names |
+| `EFFECT__.VS2`, `EFFECT1_.VS2` | 100 effect patches x 256 B |
+| `VSNG0000.VS2`, `VSNGLIST.VS2` | song / sequencer data |
+| `SAMPLE__.BAK` | the machine's own backup of the pad table |
 
-No Roland code or data is in this repository. The tool works on **your own** disk images.
-Roland and SP-808 are trademarks of Roland Corporation; this project is not affiliated with Roland. MIT licensed.
+Import writes a new `TAKEnnnn.VS2`, its wave list entry and the pad entry exactly as the SP-808 does after a
+recording. The first real-hardware test of an imported pad is still to come; if the machine refuses one, the `.bak`
+image is the way back.
+
+## Files
+
+```
+sp808studio/image.py     FAT12/16 image: list, read, add (contiguous), delete, in-place rewrite, save
+sp808studio/vs2.py       SP-808 structures: pads, wave list, songs, takes, import/clean helpers
+sp808studio/rdac.py      R-DAC decoder (table driven, bit-exact) + rdac_modes.json
+sp808studio/rdac_enc.py  R-DAC encoder (numpy, ~50 us per 16-sample frame)
+sp808studio/audio.py     WAV read/write, sample rate + channel conversion
+sp808studio/sdcard.py    ZuluIDE SD card find / backup / put
+sp808studio/cli.py, gui.py
+docs/RDAC.md             the format
+```
+
+## Credits
+
+JunkSmithWizard (JSW) and Claude (Anthropic), 2026. Related: the [Rosetta looper OS for the SP-808](https://github.com/yuyoi/Sp-808-rosetta-looper-OS-)
+and the [Akai CD ISO Maker](https://github.com/yuyoi/AKAI-CD-ISO-MAKER) this tool's layout follows.

@@ -1,4 +1,4 @@
-"""Command line: info / ls / pads / fx / export-raw / add / rm / install-prg / sdcard."""
+"""Command line. Banks are 1-64 and pads 1-16, like the SP-808 shows them."""
 import argparse
 import os
 import sys
@@ -9,7 +9,7 @@ from . import __version__, image, vs2
 def open_image(path):
     try:
         return image.Image(path)
-    except image.FatError as ex:
+    except (image.FatError, OSError) as ex:
         sys.exit('%s: %s' % (path, ex))
 
 
@@ -17,6 +17,23 @@ def human(n):
     for unit in ('B', 'KB', 'MB', 'GB'):
         if n < 1024 or unit == 'GB': return '%.1f %s' % (n, unit) if unit != 'B' else '%d B' % n
         n /= 1024.0
+
+
+def pick_song(im, number):
+    songs = vs2.songs(im)
+    if not songs: sys.exit('no SONGnnnn.VS2 directory in this image')
+    if number is None:
+        if len(songs) > 1: print('note: several songs, using %s (choose with --song)' % songs[0].name)
+        return songs[0]
+    for s in songs:
+        if s.name == 'SONG%04d.VS2' % number: return s
+    sys.exit('no song %d (have %s)' % (number, ', '.join(s.name for s in songs)))
+
+
+def bank_pad(a):
+    if not 1 <= a.bank <= 64: sys.exit('bank must be 1-64')
+    if not 1 <= a.pad <= 16: sys.exit('pad must be 1-16')
+    return a.bank - 1, a.pad - 1
 
 
 def cmd_info(a):
@@ -44,8 +61,8 @@ def cmd_pads(a):
         print('%s %r' % (s.name, s.title))
         for b in range(64):
             pads = [p for p in s.pads[b] if not p.empty]
+            if a.bank is not None and b != a.bank - 1: continue
             if not pads and a.bank is None: continue
-            if a.bank is not None and b != a.bank: continue
             print('  bank %2d %r' % (b + 1, s.bank_names[b].rstrip()))
             for p in pads:
                 print('    pad %2d: wave %4d  %-6s %6.2f s  loop %-9s play %-7s level %3d' % (
@@ -111,10 +128,105 @@ def cmd_install_prg(a):
     print('installed %s as SP808.PRG (%d bytes at cluster %d). Boot the SP-808 with the disk in and answer YES.' % (a.prg, e.size, e.cluster))
 
 
+def cmd_export(a):
+    """Decode pads (or whole takes) to WAV."""
+    from . import audio
+    im = open_image(a.image)
+    os.makedirs(a.out, exist_ok=True)
+    for s in vs2.songs(im):
+        if a.song is not None and s.name != 'SONG%04d.VS2' % a.song: continue
+        items = []
+        if a.takes:
+            for t in s.takes():
+                items.append(('%s_take%04d.wav' % (s.name[:8], t), s.take_bytes(t), 0, s.take_units(t) or None, s.waves[t].mono))
+        else:
+            for p in s.used_pads():
+                if a.bank is not None and p.bank != a.bank - 1: continue
+                if a.pad is not None and p.pad != a.pad - 1: continue
+                items.append(('%s_bank%02d_pad%02d.wav' % (s.name[:8], p.bank + 1, p.pad + 1), s.take_bytes(p.wave), p.start, p.end, p.mono))
+        for name, data, start, end, mono in items:
+            chans = vs2.decode_take(data, start, end, mono)
+            path = os.path.join(a.out, name)
+            audio.write_wav(path, chans, vs2.RATE)
+            print('wrote %s (%.2f s, %s)' % (path, len(chans[0]) / vs2.RATE, 'mono' if mono else 'stereo'))
+
+
+def cmd_import(a):
+    """WAV -> new take + pad."""
+    from . import audio
+    im = open_image(a.image)
+    s = pick_song(im, a.song)
+    b, p = bank_pad(a)
+    mono = True if a.mono else (False if a.stereo else None)
+    chans, mono = audio.prepare(a.wav, mono, vs2.RATE)
+    secs = len(chans[0]) / vs2.RATE
+    if a.max_seconds and secs > a.max_seconds: sys.exit('%.1f s is longer than --max-seconds %g' % (secs, a.max_seconds))
+    need = (len(chans[0]) // 16) * (12 if mono else 24)
+    if need > im.free_bytes(): sys.exit('not enough room: %s needed, %s free' % (human(need), human(im.free_bytes())))
+    old = s.pads[b][p]
+    wave, units = s.add_take(chans, mono)
+    pad = s.set_pad(b, p, wave, units, mono, a.play, a.level)
+    if a.replace_take and not old.empty and old.wave not in s.waves_in_use():
+        s.delete_take(old.wave); print('deleted the old take %d of that pad' % old.wave)
+    im.save(backup=not a.no_backup)
+    print('imported %s -> %s bank %d pad %d: %s, wave %d (TAKE%04d.VS2, %.2f s), %s free' % (
+        a.wav, s.name, a.bank, a.pad, 'mono' if mono else 'stereo', wave, wave, pad.seconds, human(im.free_bytes())))
+
+
+def cmd_pad(a):
+    """Edit a pad: level, play mode, or clear it."""
+    im = open_image(a.image)
+    s = pick_song(im, a.song)
+    b, p = bank_pad(a)
+    pad = s.pads[b][p]
+    if a.clear:
+        if pad.empty: sys.exit('pad %d/%d is already empty' % (a.bank, a.pad))
+        s.clear_pad(b, p)
+        if a.delete_take and pad.wave not in s.waves_in_use(): s.delete_take(pad.wave); print('deleted take %d' % pad.wave)
+        print('cleared bank %d pad %d' % (a.bank, a.pad))
+    else:
+        if pad.empty: sys.exit('pad %d/%d is empty' % (a.bank, a.pad))
+        if a.level is not None: pad.level = max(0, min(127, a.level))
+        if a.play: pad.flags = (pad.flags & ~0x0C) | vs2.PLAY_BITS[a.play.upper()[:4]]
+        s.write_pads()
+        print('bank %d pad %d: %s' % (a.bank, a.pad, pad))
+    im.save(backup=not a.no_backup)
+
+
+def cmd_clean(a):
+    im = open_image(a.image)
+    total = 0
+    for s in vs2.songs(im):
+        orphans = s.orphan_takes()
+        size = sum(s.files['TAKE%04d.VS2' % t].size for t in orphans)
+        total += size
+        print('%s: %d orphan takes, %s%s' % (s.name, len(orphans), human(size), '' if orphans else ''))
+        if orphans and not a.dry_run: s.clean()
+    if a.dry_run: print('dry run: nothing deleted')
+    else:
+        im.save(backup=not a.no_backup); print('freed %s, now %s free' % (human(total), human(im.free_bytes())))
+
+
 def cmd_sdcard(a):
     from . import sdcard
-    for c in sdcard.find_cards():
-        print('%s  %s  images: %s' % (c['drive'], c['kind'], ', '.join(c['images']) or '-'))
+    cards = sdcard.find_cards()
+    if a.action == 'list' or not a.action:
+        if not cards: print('no ZuluIDE card found (looks for %s in a drive root)' % sdcard.MARKER)
+        for c in cards:
+            print('%s  %s  %s free  images: %s' % (c['drive'], c['kind'], human(c['free']), ', '.join(c['images']) or '-'))
+        return
+    try:
+        c = sdcard.pick(cards, a.drive)
+        if a.action == 'backup':
+            name = sdcard.pick_image(c, a.name)
+            out = sdcard.backup(c, name, a.dest)
+            print('backed up %s%s -> %s (verified)' % (c['drive'], name, out))
+        elif a.action == 'put':
+            dst, bak = sdcard.put(c, a.src, a.name, a.replace, a.backup_dir)
+            if bak: print('old image backed up to', bak)
+            print('wrote %s (verified). %s' % (dst, sdcard.eject_hint(c)))
+    except (ValueError, IOError) as ex:
+        sys.exit(str(ex))
 
 
 def main(argv=None):
@@ -123,8 +235,26 @@ def main(argv=None):
     p = sub.add_parser('info', help='volume + songs summary'); p.add_argument('image'); p.set_defaults(fn=cmd_info)
     p = sub.add_parser('ls', help='list every file'); p.add_argument('image'); p.set_defaults(fn=cmd_ls)
     p = sub.add_parser('pads', help='pad banks'); p.add_argument('image'); p.add_argument('-s', '--song', type=int)
-    p.add_argument('-b', '--bank', type=int, help='bank number 0-63'); p.set_defaults(fn=cmd_pads)
+    p.add_argument('-b', '--bank', type=int, help='bank 1-64'); p.set_defaults(fn=cmd_pads)
     p = sub.add_parser('fx', help='effect patches'); p.add_argument('image'); p.set_defaults(fn=cmd_fx)
+    p = sub.add_parser('export', help='decode pads (or --takes) to WAV'); p.add_argument('image'); p.add_argument('out')
+    p.add_argument('-s', '--song', type=int); p.add_argument('-b', '--bank', type=int, help='bank 1-64'); p.add_argument('-p', '--pad', type=int, help='pad 1-16')
+    p.add_argument('--takes', action='store_true', help='whole takes instead of pads'); p.set_defaults(fn=cmd_export)
+    p = sub.add_parser('import', help='WAV -> new take on a pad'); p.add_argument('image'); p.add_argument('wav')
+    p.add_argument('-b', '--bank', type=int, required=True, help='bank 1-64'); p.add_argument('-p', '--pad', type=int, required=True, help='pad 1-16')
+    p.add_argument('-s', '--song', type=int); g = p.add_mutually_exclusive_group()
+    g.add_argument('--mono', action='store_true', help='mix down to mono'); g.add_argument('--stereo', action='store_true', help='force stereo')
+    p.add_argument('--play', default='GATE', choices=['GATE', 'TRIG', 'DRUM'], help='pad play mode'); p.add_argument('--level', type=int, default=100)
+    p.add_argument('--max-seconds', type=float, default=0, help='refuse longer files (0 = no limit)')
+    p.add_argument('--replace-take', action='store_true', help='delete the pad\'s old take if nothing else uses it')
+    p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_import)
+    p = sub.add_parser('pad', help='edit a pad (level, play mode) or --clear it'); p.add_argument('image')
+    p.add_argument('-b', '--bank', type=int, required=True); p.add_argument('-p', '--pad', type=int, required=True); p.add_argument('-s', '--song', type=int)
+    p.add_argument('--level', type=int); p.add_argument('--play', choices=['GATE', 'TRIG', 'DRUM']); p.add_argument('--clear', action='store_true')
+    p.add_argument('--delete-take', action='store_true', help='with --clear: also delete the take if no other pad uses it')
+    p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_pad)
+    p = sub.add_parser('clean', help='delete takes no pad uses'); p.add_argument('image'); p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_clean)
     p = sub.add_parser('export-raw', help='copy files out (takes stay compressed)'); p.add_argument('image'); p.add_argument('out')
     p.add_argument('-m', '--match', help='only paths containing this'); p.set_defaults(fn=cmd_export_raw)
     p = sub.add_parser('add', help='add a file to the image'); p.add_argument('image'); p.add_argument('file')
@@ -134,7 +264,14 @@ def main(argv=None):
     p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_rm)
     p = sub.add_parser('install-prg', help='install a firmware SP808.PRG on the disk'); p.add_argument('image'); p.add_argument('prg')
     p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_install_prg)
-    p = sub.add_parser('sdcard', help='find ZuluIDE / Zip emulator SD cards'); p.set_defaults(fn=cmd_sdcard)
+    p = sub.add_parser('sdcard', help='ZuluIDE SD card: list / backup / put'); p.set_defaults(fn=cmd_sdcard)
+    ss = p.add_subparsers(dest='action')
+    ss.add_parser('list', help='find cards and their images')
+    q = ss.add_parser('backup', help='copy an image off the card'); q.add_argument('dest', help='folder to copy into')
+    q.add_argument('--drive'); q.add_argument('--name', help='image file name on the card')
+    q = ss.add_parser('put', help='copy an image onto the card'); q.add_argument('src'); q.add_argument('--drive'); q.add_argument('--name')
+    q.add_argument('--replace', action='store_true', help='overwrite an existing image of that name')
+    q.add_argument('--backup-dir', help='with --replace: back the old image up here first')
     a = ap.parse_args(argv)
     if not a.cmd:
         from . import gui
