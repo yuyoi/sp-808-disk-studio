@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+dist/
+build/
+.buildenv/
+*.spec
+# disk images, backups and anything ripped from a real SP-808 disk are the owner's data: never commit them
+*.img
+*.bak
+*.VS2
+*.vs2
+*.PRG
+*.prg
+*.bin
+work/
