@@ -1,0 +1,100 @@
+"""Import onto a mounted card, on a made-up SP-808 partition in a temporary folder (no Roland data).
+usage: python tests/test_card.py"""
+import contextlib, io, math, os, struct, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from sp808studio import audio, cli, folder, image, vs2
+
+bad = 0
+
+
+def check(ok, what):
+    global bad
+    bad += not ok; print('OK  ' if ok else 'FAIL', what)
+
+
+def make(root):
+    """What the SP-808's FORMAT leaves behind, as far as this tool reads it."""
+    song = os.path.join(root, 'SONG0000.VS2'); os.makedirs(song)
+    def put(p, d):
+        with open(p, 'wb') as f: f.write(d)
+    put(os.path.join(root, 'SONGLIST.VS2'), bytes(322))
+    put(os.path.join(song, 'SAMPLE__.VS2'), vs2.PadEntry().pack() * 1024)
+    put(os.path.join(song, 'WAVELIST.VS2'), b'\0\0' + bytes.fromhex('0000ffffffff0000') * 2048)
+    put(os.path.join(song, 'PADBANK_.VS2'), (b' ' * 10 + bytes(6)) * 64)
+
+
+def tree(root):
+    out = {}
+    for d, _, fs in os.walk(root):
+        for f in fs:
+            with open(os.path.join(d, f), 'rb') as h: out[os.path.relpath(os.path.join(d, f), root).replace('\\', '/')] = h.read()
+    return out
+
+
+def sine(path, secs, freq, nch, rate=44100):
+    n = int(secs * rate); x = [12000 * math.sin(2 * math.pi * freq * i / rate) for i in range(n)]
+    audio.write_wav(path, [x] * nch, rate); return x
+
+
+def refused(f):
+    try: f()
+    except (image.FatError, ValueError, OSError) as ex: return str(ex)
+    return ''
+
+
+def main():
+    with tempfile.TemporaryDirectory() as t:
+        card, back = os.path.join(t, 'card'), os.path.join(t, 'backups'); os.makedirs(card); make(card); before = tree(card)
+        a, b, c = (os.path.join(t, n) for n in ('kick.wav', 'pad.wav', 'odd.wav'))
+        sine(a, .3, 110, 1); x = sine(b, 2.5, 440, 2); sine(c, .2, 220, 1, 48000)
+
+        d = folder.FolderDisk(card, back); s = vs2.songs(d)[0]
+        audio.import_many(s, [a, b, c], 0, 14, say=lambda m: None)
+        check(tree(card) == before, 'nothing on the card before Save')
+        d.save(); now = tree(card); s = vs2.songs(folder.FolderDisk(card, back))[0]
+        check([(p.bank, p.pad, p.wave, p.mono) for p in s.used_pads()] == [(0, 14, 0, True), (0, 15, 1, False), (1, 0, 2, True)], 'three files on the next free pads, over the bank edge')
+        w = now['SONG0000.VS2/WAVELIST.VS2']
+        check(w[:2] == b'\0\3' and len(w) == 16386 and [w[2 + 8 * i:8 + 8 * i].hex() for i in range(4)] == ['8000ffffffff', '0000ffffffff', '8000ffffffff', '0000ffffffff'], 'wave list: 3 takes, clusters left to the SP-808')
+        check(all(len(now['SONG0000.VS2/TAKE%04d.VS2' % i]) % 32768 == 0 for i in range(3)) and s.take_units(1) == s.pads[0][15].end == math.ceil(len(x) / 16), 'takes are whole 32 KB blocks, length right')
+        p = s.pads[0][15]; y = vs2.decode_take(s.take_bytes(1), 0, p.end, False)
+        noise = sum((y[0][i] - x[i]) ** 2 for i in range(len(x))) / sum(v * v for v in x)
+        check(noise < 1e-5 and y[0] == y[1], 'the stereo take decodes to the WAV again (%.0f dB)' % (10 * math.log10(noise or 1e-20)))
+        check(tree(d.last_backup) == {k: before[k] for k in ('SONG0000.VS2/SAMPLE__.VS2', 'SONG0000.VS2/WAVELIST.VS2')}, 'old pad table and wave list are in the backup')
+
+        # things that go wrong
+        for fail in ('TAKE0004', 'WAVELIST', 'SAMPLE__'):
+            d = folder.FolderDisk(card, back); s = vs2.songs(d)[0]; audio.import_many(s, [a, c], 0, 0, say=lambda m: None); put = d._put; n = [0]
+            def broken(rel, data):
+                if fail in rel and not n[0]:
+                    n[0] = 1; put(rel, data[:100]); raise IOError('card pulled')
+                put(rel, data)
+            d._put = broken
+            check(refused(d.save) == 'card pulled' and tree(card) == now, 'write error in %s: the card is as before' % fail)
+        d = folder.FolderDisk(card, back); s = vs2.songs(d)[0]; audio.import_many(s, [a], 0, 0, say=lambda m: None)
+        f = os.path.join(card, 'SONG0000.VS2', 'SAMPLE__.VS2')
+        with open(f, 'r+b') as h: h.seek(40); h.write(b'x')
+        mid = tree(card); check('has changed' in refused(d.save) and tree(card) == mid, 'card changed since it was opened: refused, nothing written')
+        with open(f, 'wb') as h: h.write(now['SONG0000.VS2/SAMPLE__.VS2'])
+        d = folder.FolderDisk(card, back); s = vs2.songs(d)[0]; d.free_bytes = lambda: 40000
+        check('not enough room' in refused(lambda: s.add_take(audio.prepare(b)[0])), 'card full: refused')
+        check('free pads' in refused(lambda: audio.import_many(s, [a] * 3, 63, 14)), 'more files than free pads: refused')
+        d = folder.FolderDisk(card, back); s = vs2.songs(d)[0]; s.clear_pad(0, 15); gone = s.clean(); wave, units = s.add_take(audio.prepare(a)[0]); s.set_pad(0, 0, wave, units, True); d.save(); after = tree(card)
+        check(gone == [1] and wave == 1 and after['SONG0000.VS2/WAVELIST.VS2'][:2] == b'\0\3' and tree(d.last_backup)['SONG0000.VS2/TAKE0001.VS2'] == now['SONG0000.VS2/TAKE0001.VS2'], 'deleted take: in the backup, its number is used again')
+        d = folder.FolderDisk(card, back); s = vs2.songs(d)[0]; s.clear_pad(0, 0); s.clean(); d.save()
+        check('SONG0000.VS2/TAKE0001.VS2' not in tree(card) and tree(card)['SONG0000.VS2/WAVELIST.VS2'][:2] == b'\0\2', 'clean deletes the file, 2 takes left')
+        os.makedirs(os.path.join(t, 'empty')); check('LAB > PARTITIONS' in refused(lambda: folder.FolderDisk(os.path.join(t, 'empty'))), 'partition without song files: says what to do')
+        folder.default_backup_dir = lambda: back; o = io.StringIO()
+        with contextlib.redirect_stdout(o): cli.main(['import', card, a, c, '-b', '5', '-p', '1']); cli.main(['pads', card]); cli.main(['info', card])
+        check('imported 2 files' in o.getvalue() and 'bank  5' in o.getvalue(), 'the same from the command line')
+
+        # an image with several partitions
+        part = 40000; vol = bytearray(part * 512); struct.pack_into('<3s8sHBHBHHBHHHI', vol, 0, b'\xeb\x3c\x90', b'TEST    ', 512, 64, 1, 2, 512, part, 0xF8, 3, 63, 255, 0)
+        img = bytearray(63 * 512) + vol + vol; img[510:512] = b'\x55\xaa'
+        for i in range(2): struct.pack_into('<BI', img, 0x1BE + 16 * i + 4, 6, 0); struct.pack_into('<II', img, 0x1BE + 16 * i + 8, 63 + i * part, part)
+        im = image.Image(data=img, part=2); im.add('X.BIN', b'hello'); one = image.Image(data=im.img)
+        check(len(one.volumes) == 2 and one.listdir() == [] and im.find('X.BIN') is not None, 'image: partition 2 written, partition 1 untouched')
+        check('no partition 3' in refused(lambda: image.Image(data=img, part=3)), 'image: partition 3 does not exist')
+    print('ALL OK' if not bad else '%d FAILED' % bad); sys.exit(bool(bad))
+
+
+if __name__ == '__main__': main()

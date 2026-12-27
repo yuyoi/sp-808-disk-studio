@@ -1,4 +1,4 @@
-"""tkinter front end: open a Zip image, browse songs / banks / pads, export and import WAVs, edit pads, clean,
+"""tkinter front end: open a Zip image or a partition of an SD / CF card, browse songs / banks / pads, export and import WAVs, edit pads, clean,
 install firmware, talk to the ZuluIDE SD card."""
 import os
 import sys
@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, audio, image, vs2
+from . import __version__, audio, folder, vs2
 
 try:
     import winsound
@@ -25,15 +25,15 @@ class App(tk.Tk):
         self.dirty = False
         self.busy = False
         self._build()
-        if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]): self.open_image(sys.argv[1])
+        if len(sys.argv) > 1 and os.path.exists(sys.argv[1]): self.open_image(sys.argv[1])
 
     # ------------------------------------------------------------ layout
     def _build(self):
         bar = ttk.Frame(self); bar.pack(fill='x', padx=6, pady=4)
-        for text, cmd in (('Open image…', self.ask_open), ('Save', self.save), ('Save as…', self.save_as),
-                          ('Install firmware…', self.install_prg), ('Clean orphan takes', self.clean), ('SD card…', self.sd_dialog)):
+        for text, cmd in (('Open SP-808 card…', self.card_dialog), ('Open image…', self.ask_open), ('Save', self.save), ('Save as…', self.save_as),
+                          ('Install firmware…', self.install_prg), ('Clean orphan takes', self.clean), ('ZuluIDE card…', self.sd_dialog)):
             ttk.Button(bar, text=text, command=cmd).pack(side='left', padx=2)
-        self.status = ttk.Label(bar, text='no image'); self.status.pack(side='right')
+        self.status = ttk.Label(bar, text='nothing open'); self.status.pack(side='right')
 
         body = ttk.Panedwindow(self, orient='horizontal'); body.pack(fill='both', expand=True, padx=6, pady=4)
         left = ttk.Frame(body); body.add(left, weight=3)
@@ -54,14 +54,20 @@ class App(tk.Tk):
         ttk.Combobox(f, textvariable=self.play, values=['GATE', 'TRIG', 'DRUM'], state='readonly', width=8).grid(row=1, column=1, sticky='w')
         ttk.Button(f, text='Apply to pad', command=self.apply_pad).grid(row=2, column=0, columnspan=2, sticky='w', pady=4)
         for text, cmd in (('Preview (decode + play)', self.preview), ('Export pad to WAV…', self.export_pad),
-                          ('Export whole bank…', self.export_bank), ('Import WAV to this pad…', self.import_wav), ('Clear pad', self.clear_pad)):
+                          ('Export whole bank…', self.export_bank), ('Clear pad', self.clear_pad)):
             ttk.Button(right, text=text, command=cmd).pack(fill='x', pady=2)
+        t = ttk.Frame(right); t.pack(fill='x', pady=(8, 0))
+        ttk.Button(t, text='Import WAVs…', command=self.import_wav).pack(side='left')
+        self.to_bank, self.to_pad = tk.IntVar(value=1), tk.IntVar(value=1)
+        for text, var, top in (('  to bank', self.to_bank, 64), ('  pad', self.to_pad, 16)):
+            ttk.Label(t, text=text).pack(side='left'); ttk.Spinbox(t, from_=1, to=top, textvariable=var, width=4).pack(side='left')
+        ttk.Label(right, text='Several files go on the next free pads.').pack(anchor='w')
         self.mono_var = tk.StringVar(value='keep')
         g = ttk.Frame(right); g.pack(fill='x')
         ttk.Label(g, text='import as:').pack(side='left')
         for v, t in (('keep', 'as file'), ('mono', 'mono'), ('stereo', 'stereo')):
             ttk.Radiobutton(g, text=t, value=v, variable=self.mono_var).pack(side='left')
-        self.log = tk.Text(right, height=10, wrap='word'); self.log.pack(fill='both', expand=True, pady=4)
+        self.log = tk.Text(right, height=10, width=44, wrap='word'); self.log.pack(fill='both', expand=True, pady=4)
         self.protocol('WM_DELETE_WINDOW', self.quit_app)
 
     def say(self, msg):
@@ -69,16 +75,47 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ image
     def ask_open(self):
+        if not self.may_leave(): return
         path = filedialog.askopenfilename(title='Open SP-808 disk image', filetypes=[('disk images', '*.img *.ima *.bin'), ('all', '*.*')])
         if path: self.open_image(path)
 
     def open_image(self, path):
         try:
-            self.im = image.Image(path)
+            im = folder.open_disk(path); found = vs2.songs(im)
         except Exception as ex:
             messagebox.showerror('Open', '%s\n%s' % (path, ex)); return
-        self.songs = vs2.songs(self.im); self.dirty = False
+        self.im, self.songs, self.dirty = im, found, False
         self.refresh(); self.say('opened %s' % path)
+        n = len(getattr(im, 'volumes', [0]))
+        if n > 1: self.say('this image has %d partitions, this is number %d' % (n, im.part))
+
+    def may_leave(self):
+        if self.busy: messagebox.showinfo('Busy', 'Wait until the import is done'); return False
+        return not self.dirty or messagebox.askyesno('Unsaved', 'There are changes you have not saved. Drop them?')
+
+    def card_dialog(self):
+        if not self.may_leave(): return
+        win = tk.Toplevel(self); win.title('Open SP-808 card'); win.geometry('520x260'); win.transient(self)
+        ttk.Label(win, text='Every partition of the card is a drive of its own:').pack(anchor='w', padx=6, pady=(6, 0))
+        lb = tk.Listbox(win); lb.pack(fill='both', expand=True, padx=6, pady=6); rows = []
+
+        def fill():
+            lb.delete(0, 'end'); rows[:] = folder.find_disks()
+            for d in rows:
+                lb.insert('end', '%s  %s   %s free of %s%s' % (d['path'], d['label'], human(d['free']), human(d['total']), '' if d['ready'] else '   (empty: open it on the SP-808 once first)'))
+            if not rows: lb.insert('end', 'no SP-808 card found. Is it in the card reader?')
+
+        def go(_ev=None):
+            i = lb.curselection()
+            if not i or not rows: return
+            win.destroy(); self.open_image(rows[i[0]]['path'])
+
+        def pick():
+            path = filedialog.askdirectory(title='Folder with SONGLIST.VS2', parent=win)
+            if path: win.destroy(); self.open_image(path)
+        lb.bind('<Double-Button-1>', go); f = ttk.Frame(win); f.pack(fill='x', padx=6, pady=4)
+        for text, cmd in (('Open', go), ('Look again', fill), ('Choose a folder…', pick)): ttk.Button(f, text=text, command=cmd).pack(side='left', padx=2)
+        fill()
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
@@ -93,7 +130,7 @@ class App(tk.Tk):
                                      values=('%.2f s' % p.seconds, 'mono' if p.mono else 'stereo', p.play_mode, p.level, p.wave))
         if self.im:
             i = self.im.info()
-            self.status.config(text='%s  |  %s free%s' % (os.path.basename(self.im.path), human(i['free_bytes']), '  (unsaved)' if self.dirty else ''))
+            self.status.config(text='%s  |  %s free%s' % (os.path.basename(self.im.path) or self.im.path, human(i['free_bytes']), '  (unsaved)' if self.dirty else ''))
 
     def selected(self):
         """(song, bank, pad) of the selection; pad may be None (bank or song row)."""
@@ -109,8 +146,9 @@ class App(tk.Tk):
 
     def on_select(self, _ev=None):
         s, b, p = self.selected()
+        if b is not None: self.to_bank.set(b + 1); self.to_pad.set((p or 0) + 1)
         if s is None or b is None or p is None:
-            self.detail.config(text='select a pad (or a bank to import into a free pad)'); return
+            self.detail.config(text='select a pad'); return
         pad = s.pads[b][p]
         self.detail.config(text='bank %d pad %d\n%s take %d (TAKE%04d.VS2)\n%.2f s, units %d-%d, loop %s\nplay %s, level %d' % (
             b + 1, p + 1, 'mono' if pad.mono else 'stereo', pad.wave, pad.wave, pad.seconds, pad.start, pad.end, pad.loop_mode, pad.play_mode, pad.level))
@@ -120,12 +158,19 @@ class App(tk.Tk):
         self.dirty = True; self.refresh()
 
     def save(self):
-        if not self.im: return
-        if not messagebox.askyesno('Save', 'Write changes into\n%s ?\n(a .bak copy of the old file is kept)' % self.im.path): return
-        self.im.save(backup=True); self.dirty = False; self.refresh(); self.say('saved %s' % self.im.path)
+        if not self.im or self.busy: return
+        card = isinstance(self.im, folder.FolderDisk)
+        if card and not self.dirty: self.say('nothing to save'); return
+        kept = 'The old files are copied to\n%s first.' % self.im.backup_dir if card else '(a .bak copy of the old file is kept)'
+        if not messagebox.askyesno('Save', 'Write changes into\n%s ?\n%s' % (self.im.path, kept)): return
+        try: self.im.save(backup=True)
+        except Exception as ex: self.fail('Save', ex); return
+        self.dirty = False; self.refresh(); self.say('saved %s' % self.im.path)
+        if card: self.say('old files kept in %s\nEject the card in Windows before you pull it out.' % self.im.last_backup)
 
     def save_as(self):
         if not self.im: return
+        if isinstance(self.im, folder.FolderDisk): messagebox.showinfo('Save as', 'This is a card, not an image: use Save'); return
         path = filedialog.asksaveasfilename(title='Save image as', defaultextension='.img', filetypes=[('disk image', '*.img')])
         if not path: return
         self.im.save(path, backup=False); self.dirty = False; self.refresh(); self.say('saved %s' % path)
@@ -199,37 +244,41 @@ class App(tk.Tk):
         self.say('wrote %d WAVs to %s' % (n, out))
 
     def import_wav(self):
-        if self.busy: return
-        s, b, p = self.selected()
-        if s is None or b is None: messagebox.showinfo('Import', 'Select a pad (or a bank) first'); return
-        if p is None:
-            free = [i for i in range(16) if s.pads[b][i].empty]
-            if not free: messagebox.showinfo('Import', 'bank %d has no free pad' % (b + 1)); return
-            p = free[0]
-        elif not s.pads[b][p].empty and not messagebox.askyesno('Import', 'Bank %d pad %d is used. Replace it? (its old take stays until Clean)' % (b + 1, p + 1)):
-            return
-        path = filedialog.askopenfilename(title='WAV to import', filetypes=[('WAV', '*.wav'), ('all', '*.*')])
-        if not path: return
+        if self.busy or not self.im: return
+        s = self.selected()[0] or (self.songs[0] if self.songs else None)
+        if s is None: messagebox.showinfo('Import', 'No song on this disk'); return
+        try: b, p = self.to_bank.get() - 1, self.to_pad.get() - 1
+        except tk.TclError: b = p = -1
+        if not (0 <= b < 64 and 0 <= p < 16): messagebox.showinfo('Import', 'Bank is 1-64, pad is 1-16'); return
+        paths = filedialog.askopenfilenames(title='WAVs to import', filetypes=[('WAV', '*.wav'), ('all', '*.*')])
+        if not paths: return
+        self.start_import(s, list(paths), b, p)
+
+    def start_import(self, s, paths, b, p):
+        old = s.pads[b][p]
+        if len(paths) == 1 and not old.empty:
+            if not messagebox.askyesno('Import', 'Bank %d pad %d is used. Replace it? (its old take stays until Clean)' % (b + 1, p + 1)): return
         mono = {'keep': None, 'mono': True, 'stereo': False}[self.mono_var.get()]
         play, level = self.play.get(), max(0, min(127, self.level.get()))
-        self.busy = True; self.say('encoding %s …' % os.path.basename(path))
+        self.busy = True; self.say('importing %d file%s …' % (len(paths), '' if len(paths) == 1 else 's')); lines, done = [], []
 
-        def work():
+        def work():                                          # tkinter is only touched from its own thread: poll() shows the lines
             try:
-                chans, m = audio.prepare(path, mono, vs2.RATE)
-                need = (len(chans[0]) // 16) * (12 if m else 24)
-                if need > self.im.free_bytes(): raise ValueError('not enough room: %s needed, %s free' % (human(need), human(self.im.free_bytes())))
-                wave, units = s.add_take(chans, m)
-                pad = s.set_pad(b, p, wave, units, m, play, level)
-                self.after(0, lambda: self.done_import(b, p, pad))
-            except Exception as ex:
-                self.after(0, lambda: self.fail('Import', ex))
-        threading.Thread(target=work, daemon=True).start()
+                if len(paths) == 1 and not old.empty:
+                    chans, m = audio.prepare(paths[0], mono, vs2.RATE); wave, units = s.add_take(chans, m)
+                    e = s.set_pad(b, p, wave, units, m, play, level); lines.append('%s -> bank %d pad %d, %.2f s' % (os.path.basename(paths[0]), b + 1, p + 1, e.seconds)); done.append(e)
+                else: done.append(audio.import_many(s, paths, b, p, mono, play, level, lines.append)[-1][1])
+            except Exception as ex: done.append(ex)
 
-    def done_import(self, b, p, pad):
-        self.busy = False; self.mark_dirty()
-        self.say('bank %d pad %d <- take %d, %s %.2f s. Save to keep it.' % (b + 1, p + 1, pad.wave, 'mono' if pad.mono else 'stereo', pad.seconds))
-        self.tree.selection_set('s%db%dp%d' % (self.songs.index(self.selected()[0] or self.songs[0]), b, p)) if self.songs else None
+        def poll():
+            finished = bool(done)
+            while lines: self.say(lines.pop(0))
+            if not finished: self.after(100, poll); return
+            self.busy = False
+            if isinstance(done[0], Exception): self.mark_dirty(); self.fail('Import', done[0]); return
+            self.mark_dirty(); e = done[0]; self.say('Save to keep it.')
+            iid = 's%db%dp%d' % (self.songs.index(s), e.bank, e.pad); self.tree.see(iid); self.tree.selection_set(iid)
+        threading.Thread(target=work, daemon=True).start(); self.after(100, poll)
 
     def fail(self, what, ex):
         self.busy = False; self.say('%s failed: %s' % (what, ex)); messagebox.showerror(what, str(ex))

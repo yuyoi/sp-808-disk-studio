@@ -1,4 +1,5 @@
 """WAV in/out, sample rate conversion and channel conversion (numpy when available)."""
+import os
 import struct
 import wave
 
@@ -114,6 +115,20 @@ def pad16(chans, mult=16):
     m = (n + mult - 1) // mult * mult
     if np: return [np.concatenate([np.asarray(c, dtype=np.int64), np.zeros(m - len(c), np.int64)]) for c in chans]
     return [list(c) + [0] * (m - len(c)) for c in chans]
+
+
+def import_many(song, paths, bank, pad, mono=None, play='GATE', level=100, say=print):
+    """WAV files -> new takes on the free pads from bank / pad (0-based) on. Returns [(path, PadEntry)]. Checks pads and room first."""
+    free = [(b, p) for b in range(bank, 64) for p in range(16) if (b, p) >= (bank, pad) and song.pads[b][p].empty]
+    if len(free) < len(paths): raise ValueError('only %d free pads from bank %d pad %d on, %d files' % (len(free), bank + 1, pad + 1, len(paths)))
+    out = []
+    for path, (b, p) in zip(paths, free):
+        chans, m = prepare(path, mono)
+        wave, units = song.add_take(chans, m)
+        e = song.set_pad(b, p, wave, units, m, play, level)
+        say('%s -> bank %d pad %d, %s, %.2f s' % (os.path.basename(path), b + 1, p + 1, 'mono' if m else 'stereo', e.seconds))
+        out.append((path, e))
+    return out
 
 
 def prepare(path, mono=None, rate=44100):

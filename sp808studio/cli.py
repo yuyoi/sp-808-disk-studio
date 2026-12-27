@@ -3,12 +3,12 @@ import argparse
 import os
 import sys
 
-from . import __version__, image, vs2
+from . import __version__, folder, image, vs2
 
 
 def open_image(path):
     try:
-        return image.Image(path)
+        return folder.open_disk(path)
     except (image.FatError, OSError) as ex:
         sys.exit('%s: %s' % (path, ex))
 
@@ -100,8 +100,8 @@ def cmd_add(a):
         if parent is None or not parent.is_dir: sys.exit('no directory %s' % a.dir)
     data = open(a.file, 'rb').read()
     e = im.add(a.name or os.path.basename(a.file), data, parent, replace=a.replace)
-    im.save(backup=not a.no_backup)
-    print('added %s (%d bytes at cluster %d)' % (e.name, e.size, e.cluster))
+    save(im, a)
+    print('added %s (%d bytes)' % (e.name, e.size))
 
 
 def cmd_rm(a):
@@ -114,7 +114,7 @@ def cmd_rm(a):
         name = a.path.strip('/')
     e = im.find(name, parent)
     if e is None: sys.exit('not found: %s' % a.path)
-    im.delete(e); im.save(backup=not a.no_backup)
+    im.delete(e); save(im, a)
     print('deleted', a.path)
 
 
@@ -124,8 +124,8 @@ def cmd_install_prg(a):
     data = open(a.prg, 'rb').read()
     if data[:4] != b'\x00\x10\x00\x00' or len(data) != 8 + 0xC0000: sys.exit('%s does not look like an SP808.PRG' % a.prg)
     e = im.add('SP808.PRG', data, None, replace=True)
-    im.save(backup=not a.no_backup)
-    print('installed %s as SP808.PRG (%d bytes at cluster %d). Boot the SP-808 with the disk in and answer YES.' % (a.prg, e.size, e.cluster))
+    save(im, a)
+    print('installed %s as SP808.PRG (%d bytes). Boot the SP-808 with the disk in and answer YES.' % (a.prg, e.size))
 
 
 def cmd_export(a):
@@ -157,6 +157,8 @@ def cmd_import(a):
     im = open_image(a.image)
     s = pick_song(im, a.song)
     b, p = bank_pad(a)
+    if len(a.wav) > 1 or a.next_free: return import_several(a, im, s, b, p)
+    a.wav = a.wav[0]
     mono = True if a.mono else (False if a.stereo else None)
     chans, mono = audio.prepare(a.wav, mono, vs2.RATE)
     secs = len(chans[0]) / vs2.RATE
@@ -168,9 +170,32 @@ def cmd_import(a):
     pad = s.set_pad(b, p, wave, units, mono, a.play, a.level)
     if a.replace_take and not old.empty and old.wave not in s.waves_in_use():
         s.delete_take(old.wave); print('deleted the old take %d of that pad' % old.wave)
-    im.save(backup=not a.no_backup)
+    save(im, a)
     print('imported %s -> %s bank %d pad %d: %s, wave %d (TAKE%04d.VS2, %.2f s), %s free' % (
         a.wav, s.name, a.bank, a.pad, 'mono' if mono else 'stereo', wave, wave, pad.seconds, human(im.free_bytes())))
+
+
+def import_several(a, im, s, b, p):
+    from . import audio
+    try:
+        audio.import_many(s, a.wav, b, p, True if a.mono else (False if a.stereo else None), a.play, a.level)
+        save(im, a)
+    except (ValueError, OSError, image.FatError) as ex:
+        sys.exit('%s\nnothing was written' % ex)
+    print('imported %d files, %s free' % (len(a.wav), human(im.free_bytes())))
+
+
+def save(im, a):
+    im.save(backup=not a.no_backup)
+    if getattr(im, 'last_backup', None): print('old files kept in', im.last_backup)
+
+
+def cmd_drives(a):
+    """SP-808 partitions of an SD / CF card that this computer has mounted."""
+    found = folder.find_disks()
+    if not found: print('no SP-808 card found (a drive with %s in it)' % folder.SONGLIST)
+    for d in found:
+        print('%s  %-11s  %s free of %s%s' % (d['path'], d['label'], human(d['free']), human(d['total']), '' if d['ready'] else '  (empty: open it on the SP-808 once first)'))
 
 
 def cmd_pad(a):
@@ -190,7 +215,7 @@ def cmd_pad(a):
         if a.play: pad.flags = (pad.flags & ~0x0C) | vs2.PLAY_BITS[a.play.upper()[:4]]
         s.write_pads()
         print('bank %d pad %d: %s' % (a.bank, a.pad, pad))
-    im.save(backup=not a.no_backup)
+    save(im, a)
 
 
 def cmd_clean(a):
@@ -204,7 +229,7 @@ def cmd_clean(a):
         if orphans and not a.dry_run: s.clean()
     if a.dry_run: print('dry run: nothing deleted')
     else:
-        im.save(backup=not a.no_backup); print('freed %s, now %s free' % (human(total), human(im.free_bytes())))
+        save(im, a); print('freed %s, now %s free' % (human(total), human(im.free_bytes())))
 
 
 def cmd_sdcard(a):
@@ -233,6 +258,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog='sp808studio', description='SP-808 Disk Studio %s: Roland SP-808 Zip disk images' % __version__)
     sub = ap.add_subparsers(dest='cmd')
     p = sub.add_parser('info', help='volume + songs summary'); p.add_argument('image'); p.set_defaults(fn=cmd_info)
+    p = sub.add_parser('drives', help='SP-808 partitions of an SD / CF card in this computer'); p.set_defaults(fn=cmd_drives)
     p = sub.add_parser('ls', help='list every file'); p.add_argument('image'); p.set_defaults(fn=cmd_ls)
     p = sub.add_parser('pads', help='pad banks'); p.add_argument('image'); p.add_argument('-s', '--song', type=int)
     p.add_argument('-b', '--bank', type=int, help='bank 1-64'); p.set_defaults(fn=cmd_pads)
@@ -240,7 +266,8 @@ def main(argv=None):
     p = sub.add_parser('export', help='decode pads (or --takes) to WAV'); p.add_argument('image'); p.add_argument('out')
     p.add_argument('-s', '--song', type=int); p.add_argument('-b', '--bank', type=int, help='bank 1-64'); p.add_argument('-p', '--pad', type=int, help='pad 1-16')
     p.add_argument('--takes', action='store_true', help='whole takes instead of pads'); p.set_defaults(fn=cmd_export)
-    p = sub.add_parser('import', help='WAV -> new take on a pad'); p.add_argument('image'); p.add_argument('wav')
+    p = sub.add_parser('import', help='WAV -> new take on a pad'); p.add_argument('image', help='image file, or the drive letter of an SD / CF card partition'); p.add_argument('wav', nargs='+')
+    p.add_argument('--next-free', action='store_true', help='start at the first free pad from this one on (always so with several files)')
     p.add_argument('-b', '--bank', type=int, required=True, help='bank 1-64'); p.add_argument('-p', '--pad', type=int, required=True, help='pad 1-16')
     p.add_argument('-s', '--song', type=int); g = p.add_mutually_exclusive_group()
     g.add_argument('--mono', action='store_true', help='mix down to mono'); g.add_argument('--stereo', action='store_true', help='force stereo')
@@ -277,4 +304,5 @@ def main(argv=None):
         from . import gui
         gui.main()
         return
-    a.fn(a)
+    try: a.fn(a)
+    except (image.FatError, OSError, ValueError) as ex: sys.exit(str(ex))

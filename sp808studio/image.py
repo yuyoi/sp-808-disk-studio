@@ -43,10 +43,18 @@ def pretty(raw11):
 
 
 class Image:
-    def __init__(self, path=None, data=None):
+    def __init__(self, path=None, data=None, part=None):
+        """part: which FAT volume of the image, 1 = first (default). 'disk.img#2' works as a path too."""
+        if path and part is None and not os.path.exists(path) and '#' in path:
+            path, _, n = path.rpartition('#')
+            if not n.isdigit(): raise FatError('no partition %r' % n)
+            part = int(n)
         self.path = path
         self.img = bytearray(data if data is not None else open(path, 'rb').read())
-        self.base = self._find_volume()
+        self.volumes = self._find_volumes()
+        self.part = part or 1
+        if not 1 <= self.part <= len(self.volumes): raise FatError('no partition %d (the image has %d)' % (self.part, len(self.volumes)))
+        self.base = self.volumes[self.part - 1]
         b = self.base
         (self.bps, self.spc, self.res, self.nfats, self.rootents, ts16, _media, self.spf) = struct.unpack_from('<HBHBHHBH', self.img, b + 11)
         ts32 = struct.unpack_from('<I', self.img, b + 32)[0]
@@ -64,19 +72,21 @@ class Image:
         self.label = self.img[b + 43:b + 54].decode('latin1').rstrip() if self.img[b + 38] == 0x29 else ''
 
     # ------------------------------------------------------------ geometry
-    def _find_volume(self):
+    def _find_volumes(self):
         img = self.img
         def bpb_ok(o):
             if o + 512 > len(img): return False
             bps, spc = struct.unpack_from('<HB', img, o + 11)
             return (img[o] in (0xEB, 0xE9) and bps in (512, 1024, 2048, 4096)
                     and spc in (1, 2, 4, 8, 16, 32, 64, 128) and img[o + 16] in (1, 2))
-        if bpb_ok(0): return 0
+        if bpb_ok(0): return [0]
+        out = []
         if img[510:512] == b'\x55\xaa':
             for i in range(4):
                 e = 0x1BE + 16 * i
                 ptype, lba = img[e + 4], struct.unpack_from('<I', img, e + 8)[0]
-                if ptype in (0x01, 0x04, 0x06, 0x0E) and bpb_ok(lba * 512): return lba * 512
+                if ptype in (0x01, 0x04, 0x06, 0x0E) and bpb_ok(lba * 512): out.append(lba * 512)
+        if out: return out
         raise FatError('no FAT12/16 volume found (not a superfloppy, no FAT partition in the MBR)')
 
     def cluster_offset(self, n): return self.data + (n - 2) * self.csize
@@ -106,6 +116,10 @@ class Image:
             c = self.get(c)
             if len(out) > self.nclus: raise FatError('FAT chain loop at cluster %d' % first)
         return out
+
+    def take_clusters(self, entry):
+        c = self.chain(entry.cluster)
+        return c[0], c[-1]
 
     def free_clusters(self): return [c for c in range(2, self.nclus + 2) if self.get(c) == 0]
     def free_bytes(self): return len(self.free_clusters()) * self.csize

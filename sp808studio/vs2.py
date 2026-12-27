@@ -63,9 +63,10 @@ class WaveEntry:
     bytes used in the last 32 KB block (= where the take ends). Free entry: 0000 FFFF FFFF 0000."""
     def __init__(self, raw, index):
         self.index = index
+        self.has_file = False                 # set by Song: TAKEnnnn.VS2 is there (what counts for the SP-808)
         self.flags, self.cluster, self.w2, self.w3 = struct.unpack('>HHHH', raw)
     @property
-    def used(self): return self.cluster not in (0, 0xFFFF) and self.flags != 0xFFFF
+    def used(self): return self.has_file or (self.cluster not in (0, 0xFFFF) and self.flags != 0xFFFF)
     @property
     def mono(self): return bool(self.flags & 0x8000)
     @property
@@ -73,7 +74,7 @@ class WaveEntry:
     @property
     def end_bytes(self): return self.w3
     def pack(self): return struct.pack('>HHHH', self.flags, self.cluster, self.w2, self.w3)
-    def free(self): self.flags, self.cluster, self.w2, self.w3 = 0, 0xFFFF, 0xFFFF, 0
+    def free(self): self.flags, self.cluster, self.w2, self.w3, self.has_file = 0, 0xFFFF, 0xFFFF, 0, False
     def __repr__(self): return '<wave %d clus %d..%d flags %04X end %d>' % (self.index, self.cluster, self.w2, self.flags, self.w3)
 
 
@@ -93,6 +94,8 @@ class Song:
         raw = self._read('WAVELIST.VS2')
         self.wave_header = raw[:2] if raw else b'\0\0'
         self.waves = [WaveEntry(raw[2 + 8 * i:10 + 8 * i], i) for i in range(2048)] if raw else []
+        for t in self.takes():
+            if t < len(self.waves): self.waves[t].has_file = True
         raw = self._read('PADBANK_.VS2')
         self.bank_names = [raw[16 * i:16 * i + 10].decode('latin1') for i in range(64)] if raw else [''] * 64
         self.bank_extra = [raw[16 * i + 10:16 * i + 16] for i in range(64)] if raw else [b'\0' * 6] * 64
@@ -138,6 +141,7 @@ class Song:
         self.image.rewrite_in_place(self.files['PADBANK_.VS2'], raw)
 
     def write_waves(self):
+        self.wave_header = struct.pack('>H', sum(w.used for w in self.waves))      # the SP-808 writes the number of takes here
         raw = self.wave_header + b''.join(w.pack() for w in self.waves)
         self.image.rewrite_in_place(self.files['WAVELIST.VS2'], raw)
 
@@ -167,9 +171,9 @@ class Song:
         name = 'TAKE%04d.VS2' % n
         e = self.image.add(name, data, self.entry)
         self.files[name] = e
-        chain = self.image.chain(e.cluster)
         we = self.waves[n]
-        we.flags, we.cluster, we.w2 = (0x8000 if mono else 0), e.cluster, chain[-1]
+        we.flags, we.has_file = (0x8000 if mono else 0), True
+        we.cluster, we.w2 = self.image.take_clusters(e)
         we.w3 = (units - (len(data) // BLOCK - 1) * per_block(mono)) * (12 if mono else 24)
         self.write_waves()
         return n, units

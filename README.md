@@ -1,6 +1,7 @@
 # SP-808 Disk Studio
 
-Open the Zip disk images of a **Roland SP-808 / SP-808EX** (as used with a ZuluIDE or any Zip emulator), listen to
+Open the disks of a **Roland SP-808 / SP-808EX**: Zip images (as used with a ZuluIDE or any Zip emulator) and the
+partitions of an SD / CF card formatted in the SP-808 (Rosetta OS with the CF / SD adapter fix). Listen to
 and export the pads as WAV, import your own WAVs onto pads, tidy the disk, install firmware, and move images on and
 off the ZuluIDE SD card. Python, no Roland code, MIT.
 
@@ -8,7 +9,7 @@ The take format (Roland "R-DAC") was reverse engineered for this tool and is doc
 the decoder is bit-exact with the SP-808, the encoder is our own (it tries every mode per frame and scores better
 than the machine's own encoder).
 
-## Status (0.1, October 2026)
+## Status (0.2, December 2026)
 
 | feature | state |
 |---|---|
@@ -16,6 +17,7 @@ than the machine's own encoder).
 | browse songs / banks / pads / takes / effect patches | works |
 | export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks |
 | import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | works in the tool, round-trips bit-clean; **not yet played back on a real SP-808** |
+| SD / CF card in the computer: open a partition by its drive letter, import and edit in place | works in the tool; **not yet tried on a real SP-808** |
 | pad settings (level, play mode), clear pad, clean orphan takes | works |
 | install firmware (`SP808.PRG`) | works (used for the Rosetta looper OS) |
 | ZuluIDE SD card: find, back up, put image back | works |
@@ -34,6 +36,8 @@ python -m sp808studio pads   disk.img -b 2
 python -m sp808studio export disk.img out_folder -b 2            # pads of bank 2 -> WAV
 python -m sp808studio export disk.img out_folder --takes         # every take
 python -m sp808studio import disk.img kick.wav -b 3 -p 1 --play TRIG
+python -m sp808studio drives                                     # SP-808 card in the card reader?
+python -m sp808studio import E: kick.wav snare.wav -b 1 -p 1      # straight onto partition E:, next free pads
 python -m sp808studio pad    disk.img -b 3 -p 1 --level 90 --play GATE
 python -m sp808studio pad    disk.img -b 3 -p 1 --clear --delete-take
 python -m sp808studio clean  disk.img --dry-run                  # takes no pad uses
@@ -46,6 +50,18 @@ python -m sp808studio fx / ls / export-raw / add / rm            # low level
 
 Workflow with a ZuluIDE: `sdcard backup` the card's image, work on the copy (GUI or CLI), `sdcard put --replace`
 it back, eject, boot the SP-808. Keep the first backup forever.
+
+## SD / CF cards
+
+Copying a WAV onto the card does nothing: the SP-808 only plays its own take files. **Open SP-808 card...** lists every
+partition of the card (each is a drive of its own in Windows 10 and later). Pick one, choose a bank and pad, **Import
+WAVs...**, **Save**, eject the card in Windows, put it back in the SP-808.
+
+- Nothing is written before Save. Save first copies the files it changes or deletes to `SP-808 backups` in your user folder,
+  reads everything back, and puts the old files back if a step fails.
+- An empty partition has no song files yet: open it on the SP-808 once (Rosetta OS v2.11: LAB > PARTITIONS).
+- Windows does the writing, the raw card is never touched. Never let Windows format the card, even if it offers to.
+- `disk.img#2` opens the second partition of an image file.
 
 ## The disk
 
@@ -62,8 +78,8 @@ the SP-808 asks on boot). In a song directory:
 | `VSNG0000.VS2`, `VSNGLIST.VS2` | song / sequencer data |
 | `SAMPLE__.BAK` | the machine's own backup of the pad table |
 
-Import writes a new `TAKEnnnn.VS2`, its wave list entry and the pad entry exactly as the SP-808 does after a
-recording. The first real-hardware test of an imported pad is still to come; if the machine refuses one, the `.bak`
+Import writes a new `TAKEnnnn.VS2`, its wave list entry and the pad entry as the SP-808 does after a
+recording. On a mounted card the cluster numbers stay FFFF: the SP-808 looks them up itself when it loads the song. The first real-hardware test of an imported pad is still to come; if the machine refuses one, the `.bak`
 image is the way back.
 
 ## Files
@@ -74,9 +90,11 @@ sp808studio/vs2.py       SP-808 structures: pads, wave list, songs, takes, impor
 sp808studio/rdac.py      R-DAC decoder (table driven, bit-exact) + rdac_modes.json
 sp808studio/rdac_enc.py  R-DAC encoder (numpy, ~50 us per 16-sample frame)
 sp808studio/audio.py     WAV read/write, sample rate + channel conversion
+sp808studio/folder.py    a mounted card partition: staged changes, backup, verified save
 sp808studio/sdcard.py    ZuluIDE SD card find / backup / put
 sp808studio/cli.py, gui.py
 docs/RDAC.md             the format
+tests/test_card.py       import onto a made-up card, with write errors
 ```
 
 ## Credits
