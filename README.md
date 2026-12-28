@@ -16,8 +16,8 @@ than the machine's own encoder).
 | read FAT12/16 Zip images (bare or with MBR) | works |
 | browse songs / banks / pads / takes / effect patches | works |
 | export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks |
-| import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | works in the tool, round-trips bit-clean; **not yet played back on a real SP-808** |
-| SD / CF card in the computer: open a partition by its drive letter, import and edit in place | works in the tool; **not yet tried on a real SP-808** |
+| import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | **works on a real SP-808** (December 2026: mono and stereo, clean sound); round-trips bit-clean |
+| SD / CF card in the computer: open a partition by its drive letter, import and edit in place | **works on a real SP-808** (4 GB SD card, several partitions and banks) |
 | pad settings (level, play mode), clear pad, clean orphan takes | works |
 | install firmware (`SP808.PRG`) | works (used for the Rosetta looper OS) |
 | ZuluIDE SD card: find, back up, put image back | works |
@@ -79,7 +79,7 @@ the SP-808 asks on boot). In a song directory:
 | `SAMPLE__.BAK` | the machine's own backup of the pad table |
 
 Import writes a new `TAKEnnnn.VS2`, its wave list entry and the pad entry as the SP-808 does after a
-recording. On a mounted card the cluster numbers stay FFFF: the SP-808 looks them up itself when it loads the song. The first real-hardware test of an imported pad is still to come; if the machine refuses one, the `.bak`
+recording. On a mounted card the cluster numbers stay FFFF: the SP-808 looks them up itself when it loads the song. Imported pads play on a real SP-808 since December 2026; if the machine ever refuses one, the `.bak`
 image is the way back.
 
 ## Files
