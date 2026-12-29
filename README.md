@@ -16,7 +16,7 @@ than the machine's own encoder).
 | read FAT12/16 Zip images (bare or with MBR) | works |
 | browse songs / banks / pads / takes / effect patches | works |
 | export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks |
-| import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | **works on a real SP-808** (December 2026: mono and stereo, clean sound); round-trips bit-clean. 0.3 fixes a click after short drum hits (new imports only: import those WAVs again) |
+| import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | **works on a real SP-808** (December 2026: mono and stereo, clean sound); round-trips bit-clean. 0.3 fixes a click after short drum hits, confirmed on a real SP-808 (new imports only: import those WAVs again) |
 | SD / CF card in the computer: open a partition by its drive letter, import and edit in place | **works on a real SP-808** (4 GB SD card, several partitions and banks) |
 | pad settings (level, play mode), clear pad, clean orphan takes | works |
 | install firmware (`SP808.PRG`) | works (used for the Rosetta looper OS) |
