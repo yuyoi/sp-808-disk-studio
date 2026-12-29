@@ -163,11 +163,10 @@ def cmd_import(a):
     chans, mono = audio.prepare(a.wav, mono, vs2.RATE)
     secs = len(chans[0]) / vs2.RATE
     if a.max_seconds and secs > a.max_seconds: sys.exit('%.1f s is longer than --max-seconds %g' % (secs, a.max_seconds))
-    need = (len(chans[0]) // 16) * (12 if mono else 24)
+    need = (vs2.LEAD + len(chans[0]) // 16) * (12 if mono else 24)
     if need > im.free_bytes(): sys.exit('not enough room: %s needed, %s free' % (human(need), human(im.free_bytes())))
     old = s.pads[b][p]
-    wave, units = s.add_take(chans, mono)
-    pad = s.set_pad(b, p, wave, units, mono, a.play, a.level)
+    pad = s.add_sample(b, p, chans, mono, a.play, a.level); wave = pad.wave
     if a.replace_take and not old.empty and old.wave not in s.waves_in_use():
         s.delete_take(old.wave); print('deleted the old take %d of that pad' % old.wave)
     save(im, a)

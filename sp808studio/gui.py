@@ -265,8 +265,8 @@ class App(tk.Tk):
         def work():                                          # tkinter is only touched from its own thread: poll() shows the lines
             try:
                 if len(paths) == 1 and not old.empty:
-                    chans, m = audio.prepare(paths[0], mono, vs2.RATE); wave, units = s.add_take(chans, m)
-                    e = s.set_pad(b, p, wave, units, m, play, level); lines.append('%s -> bank %d pad %d, %.2f s' % (os.path.basename(paths[0]), b + 1, p + 1, e.seconds)); done.append(e)
+                    chans, m = audio.prepare(paths[0], mono, vs2.RATE)
+                    e = s.add_sample(b, p, chans, m, play, level); lines.append('%s -> bank %d pad %d, %.2f s' % (os.path.basename(paths[0]), b + 1, p + 1, e.seconds)); done.append(e)
                 else: done.append(audio.import_many(s, paths, b, p, mono, play, level, lines.append)[-1][1])
             except Exception as ex: done.append(ex)
 

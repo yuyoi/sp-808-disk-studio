@@ -16,9 +16,15 @@ then the recorded start/end (longs) and 4 setting bytes (seen: 3C 02 04 80). 0xF
 """
 import struct
 
+try:
+    import numpy as np
+except ImportError:                       # pragma: no cover
+    np = None
+
 UNIT_FRAMES = 16                      # one unit = 16 sample frames
 BLOCK = 32768                         # take files are made of 32 KB blocks
 RATE = 44100
+LEAD = 128                            # silent units in front of an imported sample, see Song.add_sample
 
 
 class PadEntry:
@@ -178,6 +184,17 @@ class Song:
         self.write_waves()
         return n, units
 
+    def add_sample(self, bank, pad, chans, mono=None, play='GATE', level=100):
+        """A new take on a pad. Returns the PadEntry.
+        The SP-808 stops a voice from its main program, up to a few frames after the pad's end point, and until then it
+        plays the beginning of the take again. A recording starts nearly silent, a drum hit from a WAV starts at full
+        level: a click. So the take gets LEAD silent units first and the pad starts after them (no delay when playing)."""
+        if mono is None: mono = len(chans) == 1
+        if len(chans[0]) == 0: raise ValueError('empty sample')
+        chans = [np.concatenate([np.zeros(LEAD * UNIT_FRAMES, np.int64), c]) if np else [0] * (LEAD * UNIT_FRAMES) + list(c) for c in chans]
+        wave, units = self.add_take(chans, mono)
+        return self.set_pad(bank, pad, wave, units, mono, play, level, LEAD)
+
     def delete_take(self, wave):
         e = self.take_entry(wave)
         if e is not None:
@@ -192,13 +209,13 @@ class Song:
         return gone
 
     # ------------------------------------------------------------ pads
-    def set_pad(self, bank, pad, wave, units, mono, play='GATE', level=100):
-        """Point a pad at a whole take (the way the SP-808 does after recording)."""
+    def set_pad(self, bank, pad, wave, units, mono, play='GATE', level=100, start=0):
+        """Point a pad at a take from unit `start` on (0: the whole take, the way the SP-808 does after recording)."""
         p = PadEntry(None, bank, pad)
-        p.start, p.end, p.loop, p.wave = 0, units, 0, wave
+        p.start, p.end, p.loop, p.wave = start, units, start, wave
         p.flags = (0x80 if mono else 0) | 1 | PLAY_BITS[play.upper()[:4]]
         p.level = level
-        p.rec_start, p.rec_end = 0, units
+        p.rec_start, p.rec_end = start, units
         self.pads[bank][pad] = p
         self.write_pads()
         return p

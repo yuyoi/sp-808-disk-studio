@@ -70,3 +70,11 @@ first cluster of `TAKEnnnn.VS2`, last cluster of its FAT chain, and the number o
 block. A free entry is `0000 FFFF FFFF 0000`. The take's length in units is therefore
 `(blocks - 1) * units_per_block + last_bytes / bytes_per_unit`, which matches the `end` of the pads recorded on
 real disks. New takes written by the tool follow the same rule; the decoder state starts at 0 for every take.
+
+## After the end of a pad
+
+The SP-808 stops a voice from its main program, a few frames (1-3 seen, more when it is busy) after the pad's end
+point. Until then the decoder goes on at the beginning of the take. A recording starts nearly silent, so nobody hears
+it; a drum hit from a WAV starts at full level and clicks. Takes written by this tool therefore begin with 128 silent
+units (46 ms) and the pad starts after them, so playing is not delayed. Seen with sounds inside one 32 KB block; longer
+ones are not checked.

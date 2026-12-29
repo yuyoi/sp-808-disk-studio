@@ -55,8 +55,9 @@ def main():
         check([(p.bank, p.pad, p.wave, p.mono) for p in s.used_pads()] == [(0, 14, 0, True), (0, 15, 1, False), (1, 0, 2, True)], 'three files on the next free pads, over the bank edge')
         w = now['SONG0000.VS2/WAVELIST.VS2']
         check(w[:2] == b'\0\3' and len(w) == 16386 and [w[2 + 8 * i:8 + 8 * i].hex() for i in range(4)] == ['8000ffffffff', '0000ffffffff', '8000ffffffff', '0000ffffffff'], 'wave list: 3 takes, clusters left to the SP-808')
-        check(all(len(now['SONG0000.VS2/TAKE%04d.VS2' % i]) % 32768 == 0 for i in range(3)) and s.take_units(1) == s.pads[0][15].end == math.ceil(len(x) / 16), 'takes are whole 32 KB blocks, length right')
-        p = s.pads[0][15]; y = vs2.decode_take(s.take_bytes(1), 0, p.end, False)
+        check(all(len(now['SONG0000.VS2/TAKE%04d.VS2' % i]) % 32768 == 0 for i in range(3)) and s.take_units(1) == s.pads[0][15].end == vs2.LEAD + math.ceil(len(x) / 16), 'takes are whole 32 KB blocks, length right')
+        p = s.pads[0][15]; y = vs2.decode_take(s.take_bytes(1), p.start, p.end, False)
+        check(all((q.start, q.loop, q.rec_start) == (vs2.LEAD,) * 3 and not any(any(ch) for ch in vs2.decode_take(s.take_bytes(q.wave), 0, q.start, q.mono)) for q in s.used_pads()), 'every take starts with silence, the pad starts after it')
         noise = sum((y[0][i] - x[i]) ** 2 for i in range(len(x))) / sum(v * v for v in x)
         check(noise < 1e-5 and y[0] == y[1], 'the stereo take decodes to the WAV again (%.0f dB)' % (10 * math.log10(noise or 1e-20)))
         check(tree(d.last_backup) == {k: before[k] for k in ('SONG0000.VS2/SAMPLE__.VS2', 'SONG0000.VS2/WAVELIST.VS2')}, 'old pad table and wave list are in the backup')

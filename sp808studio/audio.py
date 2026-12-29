@@ -124,8 +124,7 @@ def import_many(song, paths, bank, pad, mono=None, play='GATE', level=100, say=p
     out = []
     for path, (b, p) in zip(paths, free):
         chans, m = prepare(path, mono)
-        wave, units = song.add_take(chans, m)
-        e = song.set_pad(b, p, wave, units, m, play, level)
+        e = song.add_sample(b, p, chans, m, play, level)
         say('%s -> bank %d pad %d, %s, %.2f s' % (os.path.basename(path), b + 1, p + 1, 'mono' if m else 'stereo', e.seconds))
         out.append((path, e))
     return out
