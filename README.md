@@ -9,13 +9,13 @@ The take format (Roland "R-DAC") was reverse engineered for this tool and is doc
 the decoder is bit-exact with the SP-808, the encoder is our own (it tries every mode per frame and scores better
 than the machine's own encoder).
 
-## Status (0.3, December 2026)
+## Status (0.4, December 2026)
 
 | feature | state |
 |---|---|
 | read FAT12/16 Zip images (bare or with MBR) | works |
 | browse songs / banks / pads / takes / effect patches | works |
-| export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks |
+| export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks. 0.4: a take with parts that are not sound data no longer stops the export without a message; those parts become silence and it tells you where they are |
 | import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | **works on a real SP-808** (December 2026: mono and stereo, clean sound); round-trips bit-clean. 0.3 fixes a click after short drum hits, confirmed on a real SP-808 (new imports only: import those WAVs again) |
 | SD / CF card in the computer: open a partition by its drive letter, import and edit in place | **works on a real SP-808** (4 GB SD card, several partitions and banks) |
 | pad settings (level, play mode), clear pad, clean orphan takes | works |

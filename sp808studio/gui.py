@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -22,6 +23,7 @@ class App(tk.Tk):
         self.geometry('980x640')
         self.im = None
         self.songs = []
+        self.damage = []
         self.dirty = False
         self.busy = False
         self._build()
@@ -211,9 +213,21 @@ class App(tk.Tk):
         self.mark_dirty(); self.say('deleted %d orphan takes, %s freed' % (n, human(size)))
 
     def pad_wav(self, s, pad, path):
-        chans = vs2.decode_take(s.take_bytes(pad.wave), pad.start, pad.end, pad.mono)
+        data = s.take_bytes(pad.wave)
+        if not data: raise ValueError('Take %d of this pad is not on the disk.' % pad.wave)
+        chans, damage = vs2.read_pad_audio(data, pad.start, pad.end, pad.mono)
         audio.write_wav(path, chans, vs2.RATE)
+        if damage: self.damage.append('Bank %d pad %d. %s' % (pad.bank + 1, pad.pad + 1, vs2.damage_text(damage)))
         return len(chans[0]) / vs2.RATE
+
+    def show_damage(self):
+        text, self.damage = '\n'.join(self.damage[:20]), []
+        if text: messagebox.showwarning('Damaged recording', text + '\n\nThe recorder did not write these parts, the disk still has old data there.')
+
+    def report_callback_exception(self, exc, val, tb):
+        """An error in a button: say so (the .exe has no console)."""
+        traceback.print_exception(exc, val, tb) if sys.stderr else None
+        self.damage = []; messagebox.showerror('That did not work', '%s: %s' % (exc.__name__, val))
 
     def preview(self):
         sel = self.need_pad()
@@ -223,6 +237,7 @@ class App(tk.Tk):
         secs = self.pad_wav(s, s.pads[b][p], path)
         if winsound: winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC); self.say('playing bank %d pad %d (%.2f s)' % (b + 1, p + 1, secs))
         else: self.say('decoded to %s (no player on this OS)' % path)
+        self.show_damage()
 
     def export_pad(self):
         sel = self.need_pad()
@@ -230,7 +245,7 @@ class App(tk.Tk):
         s, b, p = sel
         path = filedialog.asksaveasfilename(title='Export pad', defaultextension='.wav', initialfile='%s_bank%02d_pad%02d.wav' % (s.name[:8], b + 1, p + 1))
         if not path: return
-        secs = self.pad_wav(s, s.pads[b][p], path); self.say('wrote %s (%.2f s)' % (path, secs))
+        secs = self.pad_wav(s, s.pads[b][p], path); self.say('wrote %s (%.2f s)' % (path, secs)); self.show_damage()
 
     def export_bank(self):
         s, b, _p = self.selected()
@@ -241,7 +256,7 @@ class App(tk.Tk):
         for pad in s.pads[b]:
             if pad is None or pad.empty: continue
             self.pad_wav(s, pad, os.path.join(out, '%s_bank%02d_pad%02d.wav' % (s.name[:8], b + 1, pad.pad + 1))); n += 1
-        self.say('wrote %d WAVs to %s' % (n, out))
+        self.say('wrote %d WAVs to %s' % (n, out)); self.show_damage()
 
     def import_wav(self):
         if self.busy or not self.im: return

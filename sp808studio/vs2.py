@@ -260,8 +260,29 @@ def unit_offset(unit, mono):
     return (unit // per_block) * BLOCK + (unit % per_block) * (12 if mono else 24)
 
 
-def decode_take(data, start=0, end=None, mono=True):
-    """Decode units start..end of a take's bytes -> channel sample lists."""
+def read_pad_audio(data, start, end, mono):
+    """Like decode_take, for export and preview -> (channels, [(from, to) in seconds of the blocks that are damaged]).
+    A recording that skipped a 32 KB block keeps what was on the card before: junk, and very loud. Of random bytes about 1 unit in 50 (mono)
+    or 25 (stereo) is refused; from 1 in 200 on the whole block becomes silence, else (a rare header we don't know?) only that unit."""
+    bad = []; chans = decode_take(data, start, end, mono, bad); n = per_block(mono); have = len(chans[0]) // UNIT_FRAMES; spans = []; cuts = []
+    for b in sorted({u // n for u in bad}):
+        lo, hi = max(b * n, start), min((b + 1) * n, start + have); us = [u for u in bad if u // n == b]
+        cuts += [(lo, hi)] if len(us) * 200 >= hi - lo else [(u, u + 1) for u in us]
+    for lo, hi in cuts:
+        i, j = (lo - start) * UNIT_FRAMES, (hi - start) * UNIT_FRAMES
+        for c in chans: c[i:j] = [0] * (j - i)
+        if spans and spans[-1][1] == i / RATE: spans[-1] = (spans[-1][0], j / RATE)
+        else: spans.append((i / RATE, j / RATE))
+    return chans, spans
+
+
+def damage_text(spans):
+    return 'Not sound data, silence in the WAV: ' + ', '.join('%.2f-%.2f s' % s for s in spans)
+
+
+def decode_take(data, start=0, end=None, mono=True, bad=None):
+    """Decode units start..end of a take's bytes -> channel sample lists.
+    bad = a list: units that are not sound data become silence and their numbers go in there (without it: ValueError)."""
     from . import rdac
     nch = 1 if mono else 2
     per_block = 2730 if mono else 1365
@@ -272,6 +293,10 @@ def decode_take(data, start=0, end=None, mono=True):
         for c in range(nch):
             fr = data[o + 12 * c:o + 12 * c + 12]
             if len(fr) < 12: return chans
-            smp, states[c] = rdac.decode_frame(fr, states[c])
+            try: smp, states[c] = rdac.decode_frame(fr, states[c])
+            except ValueError:
+                if bad is None: raise
+                if not bad or bad[-1] != u: bad.append(u)
+                smp, states[c] = [0] * UNIT_FRAMES, 0
             chans[c].extend(smp)
     return chans

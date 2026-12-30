@@ -145,10 +145,11 @@ def cmd_export(a):
                 if a.pad is not None and p.pad != a.pad - 1: continue
                 items.append(('%s_bank%02d_pad%02d.wav' % (s.name[:8], p.bank + 1, p.pad + 1), s.take_bytes(p.wave), p.start, p.end, p.mono))
         for name, data, start, end, mono in items:
-            chans = vs2.decode_take(data, start, end, mono)
+            chans, damage = vs2.read_pad_audio(data, start, end, mono)
             path = os.path.join(a.out, name)
             audio.write_wav(path, chans, vs2.RATE)
             print('wrote %s (%.2f s, %s)' % (path, len(chans[0]) / vs2.RATE, 'mono' if mono else 'stereo'))
+            if damage: print('  ! ' + vs2.damage_text(damage))
 
 
 def cmd_import(a):

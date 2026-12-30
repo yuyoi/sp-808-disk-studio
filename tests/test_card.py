@@ -1,8 +1,8 @@
 """Import onto a mounted card, on a made-up SP-808 partition in a temporary folder (no Roland data).
 usage: python tests/test_card.py"""
-import contextlib, io, math, os, struct, sys, tempfile
+import contextlib, io, math, os, random, struct, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sp808studio import audio, cli, folder, image, vs2
+from sp808studio import audio, cli, folder, image, rdac, vs2
 
 bad = 0
 
@@ -61,6 +61,18 @@ def main():
         noise = sum((y[0][i] - x[i]) ** 2 for i in range(len(x))) / sum(v * v for v in x)
         check(noise < 1e-5 and y[0] == y[1], 'the stereo take decodes to the WAV again (%.0f dB)' % (10 * math.log10(noise or 1e-20)))
         check(tree(d.last_backup) == {k: before[k] for k in ('SONG0000.VS2/SAMPLE__.VS2', 'SONG0000.VS2/WAVELIST.VS2')}, 'old pad table and wave list are in the backup')
+
+        # a take with a block the recorder never wrote (random old card data in block 1 of 2+)
+        raw = bytearray(s.take_bytes(1)); raw[32768:65536] = random.Random(4).randbytes(32768); good = vs2.read_pad_audio(s.take_bytes(1), p.start, p.end, False)
+        check(good == (y, []), 'a sound take: exported as before, no damage reported')
+        check('not decodable' in refused(lambda: vs2.decode_take(bytes(raw), p.start, p.end, False)), 'junk in a take: the plain decoder refuses it')
+        z, spans = vs2.read_pad_audio(bytes(raw), p.start, p.end, False); i, j = ((k * 1365 - p.start) * 16 for k in (1, 2))
+        check(spans == [(i / 44100, j / 44100)] and len(z[0]) == len(y[0]) and z[0][:i] == y[0][:i] and not any(z[0][i:j]) and not any(z[1][i:j]) and z[0][j + 256:] == y[0][j + 256:],
+              'export: that half second is silent and named (%s), the rest is as recorded' % vs2.damage_text(spans))
+
+        key = next(k for k in range(256) if k not in rdac._load()); raw = bytearray(s.take_bytes(1)); o = 32768 + 24 * 100; struct.pack_into('>HH', raw, o, key >> 4 << 12, (key & 15) << 12)
+        z, spans = vs2.read_pad_audio(bytes(raw), p.start, p.end, False); i = (1465 - p.start) * 16
+        check(spans == [(i / 44100, (i + 16) / 44100)] and not any(z[0][i:i + 16]) and any(z[0][i - 16:i]) and z[0][i + 272:] == y[0][i + 272:], 'one unknown unit: only those 16 samples are silent')
 
         # things that go wrong
         for fail in ('TAKE0004', 'WAVELIST', 'SAMPLE__'):
