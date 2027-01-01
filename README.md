@@ -18,7 +18,7 @@ than the machine's own encoder).
 | export pads or whole takes to WAV (mono/stereo, 44.1 kHz) | works, verified by ear on real disks. 0.4: a take with parts that are not sound data no longer stops the export without a message; those parts become silence and it tells you where they are |
 | import WAV (any PCM/float WAV, resampled, mono or stereo) as a new take on a pad | **works on a real SP-808** (December 2026: mono and stereo, clean sound); round-trips bit-clean. 0.3 fixes a click after short drum hits, confirmed on a real SP-808 (new imports only: import those WAVs again) |
 | SD / CF card in the computer: open a partition by its drive letter, import and edit in place | **works on a real SP-808** (4 GB SD card, several partitions and banks) |
-| pad settings (level, play mode), clear pad, clean orphan takes | works |
+| pad settings (level, play mode), clear pad, clear a whole bank (0.5, a tester's idea), clean orphan takes | works |
 | install firmware (`SP808.PRG`) | works (used for the Rosetta looper OS) |
 | ZuluIDE SD card: find, back up, put image back | works |
 | GUI (tkinter) and CLI | both |
@@ -40,7 +40,8 @@ python -m sp808studio drives                                     # SP-808 card i
 python -m sp808studio import E: kick.wav snare.wav -b 1 -p 1      # straight onto partition E:, next free pads
 python -m sp808studio pad    disk.img -b 3 -p 1 --level 90 --play GATE
 python -m sp808studio pad    disk.img -b 3 -p 1 --clear --delete-take
-python -m sp808studio clean  disk.img --dry-run                  # takes no pad uses
+python -m sp808studio clear-bank disk.img -b 3                    # all 16 pads of bank 3, the takes stay until clean
+python -m sp808studio clean  disk.img --dry-run                  # takes no pad uses (looks at the pads only, not at the song's tracks)
 python -m sp808studio install-prg disk.img SP808.PRG
 python -m sp808studio sdcard list
 python -m sp808studio sdcard backup backups_folder

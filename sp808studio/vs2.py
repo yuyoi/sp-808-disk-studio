@@ -224,6 +224,13 @@ class Song:
         self.pads[bank][pad] = PadEntry(None, bank, pad)
         self.write_pads()
 
+    def clear_bank(self, bank):
+        """Empty all 16 pads of a bank; the takes stay (clean() deletes them). Returns how many pads had a sound."""
+        n = sum(not p.empty for p in self.pads[bank])
+        self.pads[bank] = [PadEntry(None, bank, p) for p in range(16)]
+        if n: self.write_pads()
+        return n
+
 
 PLAY_BITS = {'GATE': 0, 'TRIG': 4, 'DRUM': 8}
 

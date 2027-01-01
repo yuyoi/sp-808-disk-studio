@@ -98,6 +98,14 @@ def main():
         os.makedirs(os.path.join(t, 'empty')); check('LAB > PARTITIONS' in refused(lambda: folder.FolderDisk(os.path.join(t, 'empty'))), 'partition without song files: says what to do')
         folder.default_backup_dir = lambda: back; o = io.StringIO()
         with contextlib.redirect_stdout(o): cli.main(['import', card, a, c, '-b', '5', '-p', '1']); cli.main(['pads', card]); cli.main(['info', card])
+        was = tree(card)
+        with contextlib.redirect_stdout(o): cli.main(['clear-bank', card, '-b', '5'])
+        now2 = tree(card); s = vs2.songs(folder.FolderDisk(card, back))[0]; i = 4 * 16 * 32
+        check('cleared bank 5 (2 pads)' in o.getvalue() and not [p for p in s.used_pads() if p.bank == 4] and [p for p in s.used_pads() if p.bank != 4], 'clear a whole bank: its pads are empty, the other banks are not')
+        T = 'SONG0000.VS2/SAMPLE__.VS2'; check({k for k in was if was[k] != now2.get(k)} == {T} and was.keys() == now2.keys() and was[T][:i] + was[T][i + 512:] == now2[T][:i] + now2[T][i + 512:] and now2[T][i:i + 512] == vs2.PadEntry().pack() * 16, 'only those 16 entries of the pad table changed, every take is still there')
+        try: cli.main(['clear-bank', card, '-b', '5']); again = ''
+        except SystemExit as ex: again = str(ex)
+        check('already empty' in again and tree(card) == now2, 'an empty bank: says so, nothing written')
         check('imported 2 files' in o.getvalue() and 'bank  5' in o.getvalue(), 'the same from the command line')
 
         # an image with several partitions

@@ -218,6 +218,15 @@ def cmd_pad(a):
     save(im, a)
 
 
+def cmd_clear_bank(a):
+    """Empty a whole bank; the takes stay until `clean`."""
+    im = open_image(a.image); s = pick_song(im, a.song)
+    if not 1 <= a.bank <= 64: sys.exit('bank must be 1-64')
+    n = s.clear_bank(a.bank - 1)
+    if not n: sys.exit('bank %d is already empty' % a.bank)
+    save(im, a); print('cleared bank %d (%d pads); the takes are still there, `clean` frees their space' % (a.bank, n))
+
+
 def cmd_clean(a):
     im = open_image(a.image)
     total = 0
@@ -280,6 +289,9 @@ def main(argv=None):
     p.add_argument('--level', type=int); p.add_argument('--play', choices=['GATE', 'TRIG', 'DRUM']); p.add_argument('--clear', action='store_true')
     p.add_argument('--delete-take', action='store_true', help='with --clear: also delete the take if no other pad uses it')
     p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_pad)
+    p = sub.add_parser('clear-bank', help='empty all 16 pads of a bank (the takes stay until clean)'); p.add_argument('image')
+    p.add_argument('-b', '--bank', type=int, required=True); p.add_argument('-s', '--song', type=int)
+    p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_clear_bank)
     p = sub.add_parser('clean', help='delete takes no pad uses'); p.add_argument('image'); p.add_argument('--dry-run', action='store_true')
     p.add_argument('--no-backup', action='store_true'); p.set_defaults(fn=cmd_clean)
     p = sub.add_parser('export-raw', help='copy files out (takes stay compressed)'); p.add_argument('image'); p.add_argument('out')

@@ -56,7 +56,7 @@ class App(tk.Tk):
         ttk.Combobox(f, textvariable=self.play, values=['GATE', 'TRIG', 'DRUM'], state='readonly', width=8).grid(row=1, column=1, sticky='w')
         ttk.Button(f, text='Apply to pad', command=self.apply_pad).grid(row=2, column=0, columnspan=2, sticky='w', pady=4)
         for text, cmd in (('Preview (decode + play)', self.preview), ('Export pad to WAV…', self.export_pad),
-                          ('Export whole bank…', self.export_bank), ('Clear pad', self.clear_pad)):
+                          ('Export whole bank…', self.export_bank), ('Clear pad', self.clear_pad), ('Clear whole bank…', self.clear_bank)):
             ttk.Button(right, text=text, command=cmd).pack(fill='x', pady=2)
         t = ttk.Frame(right); t.pack(fill='x', pady=(8, 0))
         ttk.Button(t, text='Import WAVs…', command=self.import_wav).pack(side='left')
@@ -203,12 +203,20 @@ class App(tk.Tk):
         if not messagebox.askyesno('Clear pad', 'Clear bank %d pad %d? (the take stays until you Clean)' % (b + 1, p + 1)): return
         s.clear_pad(b, p); self.mark_dirty(); self.say('cleared bank %d pad %d (take %d kept)' % (b + 1, p + 1, pad.wave))
 
+    def clear_bank(self):
+        s, b, _p = self.selected()
+        if s is None or b is None: messagebox.showinfo('Clear bank', 'Select a bank or a pad first'); return
+        n = sum(not p.empty for p in s.pads[b])
+        if not n: messagebox.showinfo('Clear bank', 'Bank %d is already empty' % (b + 1)); return
+        if not messagebox.askyesno('Clear bank', 'Clear all %d sounds of bank %d in %s?\n\nNothing is written before Save. The takes stay on the disk, Clean frees their space.' % (n, b + 1, s.name.strip())): return
+        s.clear_bank(b); self.mark_dirty(); self.say('cleared bank %d (%d pads, takes kept)' % (b + 1, n))
+
     def clean(self):
         if not self.im: return
         n = sum(len(s.orphan_takes()) for s in self.songs)
         if not n: messagebox.showinfo('Clean', 'No orphan takes'); return
         size = sum(s.files['TAKE%04d.VS2' % t].size for s in self.songs for t in s.orphan_takes())
-        if not messagebox.askyesno('Clean', 'Delete %d takes no pad uses (%s)?' % (n, human(size))): return
+        if not messagebox.askyesno('Clean', 'Delete %d takes no pad uses (%s)?\n\nThis looks at the pads only. If you recorded on the song\'s tracks, keep a copy of the disk.' % (n, human(size))): return
         for s in self.songs: s.clean()
         self.mark_dirty(); self.say('deleted %d orphan takes, %s freed' % (n, human(size)))
 
