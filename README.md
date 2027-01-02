@@ -13,7 +13,7 @@ The take format (Roland "R-DAC") was reverse engineered for this tool and is doc
 the decoder is bit-exact with the SP-808, the encoder is our own (it tries every mode per frame and scores better
 than the machine's own encoder).
 
-## Status (0.4, December 2026)
+## Status (0.5, January 2027)
 
 | feature | state |
 |---|---|
@@ -26,7 +26,8 @@ than the machine's own encoder).
 | install firmware (`SP808.PRG`) | works (used for the Rosetta looper OS) |
 | ZuluIDE SD card: find, back up, put image back | works |
 | GUI (tkinter) and CLI | both |
-| Windows exe | `build_exe.bat` |
+| Windows, nothing to install | [Releases](https://github.com/yuyoi/sp-808-disk-studio/releases): unpack the zip, double-click **Start Disk Studio** |
+| your own exe | `build_exe.bat` |
 
 ## Usage
 
