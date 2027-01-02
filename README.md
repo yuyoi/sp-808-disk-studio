@@ -1,3 +1,5 @@
+<p align="center"><a href="https://yuyoi.github.io/"><img src="https://yuyoi.github.io/img/rosetta-os-banner.png" width="100%" alt="Rosetta OS, new firmware for old gear: pixel art of the Hex Girl in a dragon hoodie"></a></p>
+
 # SP-808 Disk Studio
 
 Open the disks of a **Roland SP-808 / SP-808EX**: Zip images (as used with a ZuluIDE or any Zip emulator) and the
